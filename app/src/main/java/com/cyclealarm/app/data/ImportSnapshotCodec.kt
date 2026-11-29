@@ -24,11 +24,16 @@ object ImportSnapshotCodec {
      */
     private const val HEADER_V3 = "CYCLE_ALARM_SNAPSHOT_V3"
 
+    /** V4：增加 snooze（Z）记录，撤销导入时连「稍后提醒」一起恢复（0.6.14）。 */
+    private const val HEADER_V4 = "CYCLE_ALARM_SNAPSHOT_V4"
+
     private const val A_SEGMENTS_V1 = 9
     private const val A_SEGMENTS_V3 = 13
 
     fun encode(snapshot: AlarmImportWriter.Snapshot): String = buildString {
-        appendLine(HEADER_V3)
+        // 只有真正带 snooze 的快照才用 V4：老调用方/测试构造的快照仍写 V3，
+        // 解码后 snoozesIncluded=false，保持往返相等
+        appendLine(if (snapshot.snoozesIncluded) HEADER_V4 else HEADER_V3)
         append("B")
         append('\t').append(snapshot.batchId)
         appendLine()
@@ -79,6 +84,19 @@ object ImportSnapshotCodec {
             append('\t').append(type.sortOrder)
             appendLine()
         }
+        if (snapshot.snoozesIncluded) snapshot.snoozes.forEach { snooze ->
+            append("Z")
+            append('\t').append(snooze.id)
+            append('\t').append(encodeString(snooze.kind))
+            append('\t').append(snooze.alarmId)
+            append('\t').append(snooze.dayIndex)
+            append('\t').append(snooze.hour)
+            append('\t').append(snooze.minute)
+            append('\t').append(encodeString(snooze.label))
+            append('\t').append(snooze.triggerAt)
+            append('\t').append(snooze.requestCode)
+            appendLine()
+        }
         snapshot.dayPlans.forEach { plan ->
             append("P")
             append('\t').append(plan.dayIndex)
@@ -93,7 +111,9 @@ object ImportSnapshotCodec {
     fun decode(payload: String): AlarmImportWriter.Snapshot {
         val lines = payload.lineSequence().filter { it.isNotBlank() }.toList()
         val header = lines.firstOrNull()
-        if (header != HEADER_V1 && header != HEADER_V2 && header != HEADER_V3) {
+        if (header != HEADER_V1 && header != HEADER_V2 &&
+            header != HEADER_V3 && header != HEADER_V4
+        ) {
             throw LocalizedFailure(R.string.err_snapshot_unsupported)
         }
         var settings: AppSettingsEntity? = null
@@ -102,6 +122,7 @@ object ImportSnapshotCodec {
         val dateAlarms = mutableListOf<DateAlarmEntity>()
         val activityTypes = mutableListOf<ActivityTypeEntity>()
         val dayPlans = mutableListOf<DayPlanEntity>()
+        val snoozes = mutableListOf<SnoozeEntity>()
 
         lines.drop(1).forEach { line ->
             val parts = line.split('\t')
@@ -180,6 +201,21 @@ object ImportSnapshotCodec {
                     )
                 }
 
+                "Z" -> {
+                    if (parts.size != 10) throw LocalizedFailure(R.string.err_snapshot_unknown_record)
+                    snoozes += SnoozeEntity(
+                        id = parts[1].toLong(),
+                        kind = decodeString(parts[2]),
+                        alarmId = parts[3].toLong(),
+                        dayIndex = parts[4].toInt(),
+                        hour = parts[5].toInt(),
+                        minute = parts[6].toInt(),
+                        label = decodeString(parts[7]),
+                        triggerAt = parts[8].toLong(),
+                        requestCode = parts[9].toInt()
+                    )
+                }
+
                 else -> throw LocalizedFailure(R.string.err_snapshot_unknown_record)
             }
         }
@@ -190,6 +226,8 @@ object ImportSnapshotCodec {
             settings = settings,
             dayPlans = dayPlans,
             activityTypes = activityTypes,
+            snoozes = snoozes,
+            snoozesIncluded = header == HEADER_V4,
             batchId = batchId
         )
     }

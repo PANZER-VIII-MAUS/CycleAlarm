@@ -1,5 +1,6 @@
 package com.cyclealarm.app.ui.ring
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.enableEdgeToEdge
 import android.content.Intent
 import android.os.Bundle
@@ -110,6 +111,12 @@ class RingActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // 通知入口可能不带预览标记：沿用当前 Activity 的预览状态，避免试听被升级成真实响铃
+        if (!intent.hasExtra(AlarmScheduler.EXTRA_PREVIEW) &&
+            this.intent?.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false) == true
+        ) {
+            intent.putExtra(AlarmScheduler.EXTRA_PREVIEW, true)
+        }
         setIntent(intent)
         applyIntent(intent)
     }
@@ -118,7 +125,14 @@ class RingActivity : ComponentActivity() {
     private fun followServiceState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // 从后台回来时服务可能已经停止：此时不会再收到 true→false 的边沿，
+                // 直接检查当前状态并退出（0.6.12 审查 O2）
                 var seenRinging = RingService.isRinging.value
+                if (!seenRinging) {
+                    kotlinx.coroutines.delay(400)
+                    seenRinging = RingService.isRinging.value
+                    if (!seenRinging) finish()
+                }
                 RingService.isRinging.collect { ringing ->
                     if (ringing) {
                         seenRinging = true
@@ -320,6 +334,14 @@ private fun RingScreen(
                 color = Color.White.copy(alpha = 0.7f),
                 style = MaterialTheme.typography.titleMedium
             )
+            val activeCount by RingService.activeCount.collectAsStateWithLifecycle()
+            if (activeCount > 1) {
+                Text(
+                    stringResource(R.string.ring_multi_sessions, activeCount),
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
             Spacer(Modifier.height(48.dp))
             // 大字号下按钮横排会溢出屏幕：改成竖排 + 撑满宽度
             if (largeFont) {

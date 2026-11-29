@@ -62,6 +62,18 @@ class RingService : Service() {
     private var ringEventId: Long = 0L
     private var snoozeId: Long = 0L
     private var snoozedStart: Boolean = false
+    /** 一轮响铃会话：多条闹钟同时触发时逐条记账，停止时统一确认（0.6.14 §2/O3）。 */
+    private data class RingingSession(
+        val kind: String,
+        val alarmId: Int,
+        val ringEventId: Long,
+        val snoozedStart: Boolean,
+        val snoozeId: Long
+    )
+
+    /** 当前正在响的全部会话（第一条是 UI 展示的主会话）。 */
+    private val activeSessions = mutableListOf<RingingSession>()
+
     // 浮窗兜底：系统拦掉 Activity 时保证用户仍有「停止/稍后」可点
     private var overlay: RingOverlayController? = null
     private var overlayCheck: Runnable? = null
@@ -109,6 +121,12 @@ class RingService : Service() {
         ringEventId = intent.getLongExtra(AlarmScheduler.EXTRA_RING_EVENT_ID, 0L)
         snoozeId = intent.getLongExtra(AlarmScheduler.EXTRA_SNOOZE_ID, 0L)
         snoozedStart = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZED, false)
+        if (!preview) {
+            val same = activeSessions.indexOfFirst { it.kind == kind && it.alarmId == alarmId }
+            if (same >= 0) activeSessions.removeAt(same)
+            activeSessions += RingingSession(kind, alarmId, ringEventId, snoozedStart, snoozeId)
+            _activeCount.value = activeSessions.size
+        }
         _isRinging.value = true
         val foregrounded = startAsForeground(
             kind, alarmId, dayIndex, hour, minute, label, originalHour, originalMinute
@@ -334,12 +352,24 @@ class RingService : Service() {
         releaseWakeLock()
         RingtonePlayer.stop()
         VibratorUtil.stop(this)
-        // 用户主动停止 = 「已处理」；超时自动停止不算（仍应计入漏响），预览试听也不算
-        if (!previewMode && !timedOut && currentAlarmId > 0) {
+        // 用户主动停止 = 「已处理」；超时自动停止不算（仍应计入漏响），预览试听也不算。
+        // 同一服务被多次启动时，被覆盖的旧会话也必须一起确认，否则历史页永远显示「未处理」
+        // （0.6.12 审查 §2/O3）。
+        val toAck = if (previewMode || timedOut) emptyList() else {
+            activeSessions.map { Triple(it.kind, it.alarmId, it.ringEventId) } +
+                listOf(Triple(currentKind, currentAlarmId, ringEventId))
+        }
+        activeSessions.clear()
+        _activeCount.value = 0
+        if (toAck.isNotEmpty()) {
             CoroutineScope(Dispatchers.IO).launch {
                 runCatching {
-                    AppDatabase.get(this@RingService).ringEventDao()
-                        .markLatestAcked(currentKind, currentAlarmId, System.currentTimeMillis())
+                    val db = AppDatabase.get(this@RingService)
+                    toAck.map { it.first to it.second }.distinct().forEach { (kind, alarmId) ->
+                        if (alarmId > 0) {
+                            db.ringEventDao().markLatestAcked(kind, alarmId, System.currentTimeMillis())
+                        }
+                    }
                 }
             }
         }
@@ -363,6 +393,7 @@ class RingService : Service() {
             this,
             schedulerId + AlarmScheduler.FULLSCREEN_REQUEST_OFFSET,
             Intent(this, RingActivity::class.java)
+                .putExtra(AlarmScheduler.EXTRA_PREVIEW, previewMode)
                 .putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
                 .putExtra(AlarmScheduler.EXTRA_ALARM_KIND, kind)
                 .putExtra(AlarmScheduler.EXTRA_DAY_INDEX, dayIndex)
@@ -552,6 +583,11 @@ class RingService : Service() {
 
         /** 响满上限未被处理的提醒 id。 */
         private const val UNHANDLED_NOTIFICATION_ID = 3_000_002
+
+        private val _activeCount = MutableStateFlow(0)
+
+        /** 当前正在响的闹钟条数（多条同时触发时 >1，界面显示「还有 N 条」）。 */
+        val activeCount: StateFlow<Int> = _activeCount
 
         private val _isRinging = MutableStateFlow(false)
 

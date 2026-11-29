@@ -1,5 +1,6 @@
 package com.cyclealarm.app.viewmodel
 
+import com.cyclealarm.app.core.ScheduleLock
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -218,32 +219,32 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 跳过下一次响铃：只跳过这一条具体触发点，之后的照常。 */
-    fun skipNextAlarm(next: NextAlarm) = viewModelScope.launch {
+    fun skipNextAlarm(next: NextAlarm) = locked {
         val kind = when (next.kind) {
             NextAlarmKind.CYCLE -> AlarmScheduler.KIND_CYCLE
             NextAlarmKind.DATE -> AlarmScheduler.KIND_DATE
-            NextAlarmKind.SNOOZE -> return@launch // 稍后提醒不参与「跳过下一次」
+            NextAlarmKind.SNOOZE -> return@locked // 稍后提醒不参与「跳过下一次」
         }
         TemporaryMuteStore.skipNext(getApplication(), kind, next.alarmId, next.triggerAt)
         AlarmResyncHelper.resyncAll(getApplication(), auditMissed = false)
     }
 
     /** 今天临时静音：今天的闹钟全部跳过一次，明天恢复。 */
-    fun muteToday() = viewModelScope.launch {
+    fun muteToday() = locked {
         val today = java.time.LocalDate.now().toEpochDay()
         TemporaryMuteStore.muteDay(getApplication(), today)
         AlarmResyncHelper.resyncAll(getApplication(), auditMissed = false)
     }
 
-    fun unmuteToday() = viewModelScope.launch {
+    fun unmuteToday() = locked {
         val today = java.time.LocalDate.now().toEpochDay()
         TemporaryMuteStore.clearMutedDay(getApplication(), today)
         AlarmResyncHelper.resyncAll(getApplication(), auditMissed = false)
     }
 
     /** 应用轮班模板：设为自定义周期 + 写入一个周期的闹钟。 */
-    fun applyShiftTemplate(template: ShiftTemplate) = viewModelScope.launch {
-        val current = db.settingsDao().get() ?: return@launch
+    fun applyShiftTemplate(template: ShiftTemplate) = locked {
+        val current = db.settingsDao().get() ?: return@locked
         db.settingsDao().upsert(
             current.copy(cycleLength = template.cycleLength, cycleType = CycleTypes.CUSTOM)
         )
@@ -264,19 +265,19 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
         DayPlanAlarmSync.syncFromDatabase(getApplication())
     }
 
-    fun setEnabled(alarm: AlarmEntity, enabled: Boolean) = viewModelScope.launch {
+    fun setEnabled(alarm: AlarmEntity, enabled: Boolean) = locked {
         // 计划生成的闹钟不在 UI 可编辑列表里；这里只处理手动闹钟，不再做 detach
         db.alarmDao().upsert(alarm.copy(enabled = enabled))
         syncPlans()
     }
 
-    fun saveAlarm(alarm: AlarmEntity) = viewModelScope.launch {
+    fun saveAlarm(alarm: AlarmEntity) = locked {
         db.alarmDao().upsert(alarm)
         syncPlans()
     }
 
     /** 为某一天添加一条新的闹钟（默认 7:00）。 */
-    fun addAlarmToDay(dayIndex: Int) = viewModelScope.launch {
+    fun addAlarmToDay(dayIndex: Int) = locked {
         db.alarmDao().upsert(
             AlarmEntity(dayIndex = dayIndex, hour = 7, minute = 0, enabled = true)
         )
@@ -284,7 +285,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 删除单条闹钟：取消排期并删除，不影响周期天数。 */
-    fun deleteAlarm(id: Int) = viewModelScope.launch { performDeleteAlarm(id) }
+    fun deleteAlarm(id: Int) = locked { performDeleteAlarm(id) }
 
     /** 串行执行删除（供 WithUndo 复用：删除完成后再登记 pending，避免「先 fire 再登记」竞态）。 */
     private suspend fun performDeleteAlarm(id: Int) {
@@ -295,8 +296,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 删除周期闹钟并登记待撤销（六轮复审 §5：三类删除原先不在撤销体系里）。 */
-    suspend fun deleteAlarmWithUndo(id: Int) {
-        val snapshot = db.alarmDao().getById(id) ?: return
+    suspend fun deleteAlarmWithUndo(id: Int) = ScheduleLock.withLock {
+        val snapshot = db.alarmDao().getById(id) ?: return@withLock
         performDeleteAlarm(id)
         _pendingUndo.value = PendingUndo.Alarm(
             snapshot,
@@ -305,7 +306,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun restoreAlarm(snapshot: AlarmEntity) = viewModelScope.launch {
+    fun restoreAlarm(snapshot: AlarmEntity) = locked {
         db.alarmDao().upsert(DeleteUndoPolicy.alarmForRestore(snapshot))
         syncPlans()
     }
@@ -317,8 +318,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
      * - CUSTOM：N 天一轮（1..30），今天对齐到第 alignDay 天。
      * 缩短天数时会删除末尾天的全部闹钟；周期一旦确定，只能在第 1..N 天里添加闹钟。
      */
-    fun applyCycleSettings(mode: String, length: Int, alignDay: Int) = viewModelScope.launch {
-        val settings = db.settingsDao().get() ?: return@launch
+    fun applyCycleSettings(mode: String, length: Int, alignDay: Int) = locked {
+        val settings = db.settingsDao().get() ?: return@locked
         val target = when (mode) {
             CycleTypes.DAILY -> 1
             CycleTypes.WEEKLY -> 7
@@ -353,8 +354,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------------
 
     /** 给某天指定安排（时间取该类型的默认值）。 */
-    fun setDayPlan(dayIndex: Int, typeId: Int) = viewModelScope.launch {
-        val type = db.activityTypeDao().getById(typeId) ?: return@launch
+    fun setDayPlan(dayIndex: Int, typeId: Int) = locked {
+        val type = db.activityTypeDao().getById(typeId) ?: return@locked
         db.dayPlanDao().upsert(
             DayPlanEntity(
                 dayIndex = dayIndex,
@@ -369,21 +370,21 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 该天改为「未安排」。 */
     /** 临时停用/启用某天的安排（保留安排记录，不生成闹钟）。 */
-    fun setPlanEnabled(dayIndex: Int, enabled: Boolean) = viewModelScope.launch {
-        val plan = db.dayPlanDao().getByDay(dayIndex) ?: return@launch
+    fun setPlanEnabled(dayIndex: Int, enabled: Boolean) = locked {
+        val plan = db.dayPlanDao().getByDay(dayIndex) ?: return@locked
         db.dayPlanDao().upsert(plan.copy(enabled = enabled))
         syncPlans()
     }
 
     /** 单日调整安排时间（只影响这一天，其他同类型日不变）。 */
-    fun updatePlanTime(dayIndex: Int, hour: Int, minute: Int) = viewModelScope.launch {
-        val plan = db.dayPlanDao().getByDay(dayIndex) ?: return@launch
+    fun updatePlanTime(dayIndex: Int, hour: Int, minute: Int) = locked {
+        val plan = db.dayPlanDao().getByDay(dayIndex) ?: return@locked
         db.dayPlanDao().upsert(plan.copy(hour = hour, minute = minute))
         syncPlans()
     }
 
     /** 新增安排类型。 */
-    fun addActivityType(name: String, hour: Int, minute: Int, rings: Boolean) = viewModelScope.launch {
+    fun addActivityType(name: String, hour: Int, minute: Int, rings: Boolean) = locked {
         val sortOrder = (db.activityTypeDao().getAll().maxOfOrNull { it.sortOrder } ?: -1) + 1
         db.activityTypeDao().upsert(
             ActivityTypeEntity(
@@ -402,7 +403,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
      * [applyToExisting] = true 时，把这类型当前使用的所有安排的时间一起改成新默认值；
      * false 则只改类型默认值，已安排的日子保持原时间。
      */
-    fun updateActivityType(type: ActivityTypeEntity, applyToExisting: Boolean) = viewModelScope.launch {
+    fun updateActivityType(type: ActivityTypeEntity, applyToExisting: Boolean) = locked {
         db.activityTypeDao().upsert(type)
         if (applyToExisting) {
             db.dayPlanDao().getAll()
@@ -427,12 +428,20 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
         data class Holiday(val snapshot: com.cyclealarm.app.data.HolidayEntity, val message: String) : PendingUndo
     }
 
+    /**
+     * 所有「写库 + 改系统排期」的操作统一走这把全局锁（0.6.14）。
+     * 后台重排与用户修改并发时，避免旧快照覆盖新排期。
+     */
+    private fun locked(block: suspend () -> Unit) = viewModelScope.launch {
+        ScheduleLock.withLock { block() }
+    }
+
     private val _pendingUndo = MutableStateFlow<PendingUndo?>(null)
     val pendingUndo: StateFlow<PendingUndo?> = _pendingUndo
 
     /** 删除某天的安排并登记待撤销项。 */
-    suspend fun deleteDayPlanWithUndo(dayIndex: Int, label: String) {
-        val removed = deleteDayPlan(dayIndex) ?: return
+    suspend fun deleteDayPlanWithUndo(dayIndex: Int, label: String) = ScheduleLock.withLock {
+        val removed = deleteDayPlan(dayIndex) ?: return@withLock
         _pendingUndo.value = PendingUndo.Plan(
                 removed,
                 com.cyclealarm.app.core.AppLanguage.localizedContext(getApplication()).getString(com.cyclealarm.app.R.string.vm_undo_plan, label)
@@ -440,8 +449,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 删除安排类型并登记待撤销项。 */
-    suspend fun deleteActivityTypeWithUndo(id: Int) {
-        val snapshot = deleteActivityTypeWithSnapshot(id) ?: return
+    suspend fun deleteActivityTypeWithUndo(id: Int) = ScheduleLock.withLock {
+        val snapshot = deleteActivityTypeWithSnapshot(id) ?: return@withLock
         _pendingUndo.value = PendingUndo.Type(
                 snapshot,
                 com.cyclealarm.app.core.AppLanguage.localizedContext(getApplication()).getString(
@@ -483,7 +492,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 撤销「删除安排」：把原行写回并重排。 */
-    fun restoreDayPlan(plan: DayPlanEntity) = viewModelScope.launch {
+    fun restoreDayPlan(plan: DayPlanEntity) = locked {
         db.dayPlanDao().upsert(plan)
         syncPlans()
     }
@@ -505,19 +514,19 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 撤销「删除安排类型」：恢复类型与被连带删除的安排，并重排。 */
-    fun restoreActivityType(snapshot: ActivityTypeDeleteSnapshot) = viewModelScope.launch {
+    fun restoreActivityType(snapshot: ActivityTypeDeleteSnapshot) = locked {
         db.activityTypeDao().upsert(snapshot.type)
         snapshot.plans.forEach { db.dayPlanDao().upsert(it) }
         syncPlans()
     }
 
     /** 类型排序：上移 / 下移。 */
-    fun moveActivityType(id: Int, up: Boolean) = viewModelScope.launch {
+    fun moveActivityType(id: Int, up: Boolean) = locked {
         val list = db.activityTypeDao().getAll()
         val index = list.indexOfFirst { it.id == id }
-        if (index < 0) return@launch
+        if (index < 0) return@locked
         val target = if (up) index - 1 else index + 1
-        if (target !in list.indices) return@launch
+        if (target !in list.indices) return@locked
         val reordered = list.toMutableList().apply { add(target, removeAt(index)) }
         reordered.forEachIndexed { position, type ->
             db.activityTypeDao().upsert(type.copy(sortOrder = position))
@@ -529,14 +538,14 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
      * - 开启：假期段内的“假期静音”闹钟自动静默；
      * - 关闭：所有假期段不生效，但保留每条闹钟自己的“假期静音”标记。
      */
-    fun setHolidayMode(enabled: Boolean) = viewModelScope.launch {
-        val settings = db.settingsDao().get() ?: return@launch
+    fun setHolidayMode(enabled: Boolean) = locked {
+        val settings = db.settingsDao().get() ?: return@locked
         db.settingsDao().upsert(settings.copy(holidayModeEnabled = enabled))
         reschedule()
     }
 
     /** 一键导入中国法定节假日：自动跳过已经过去的假期，避免历史年份污染列表。 */
-    fun importChinaHolidays() = viewModelScope.launch {
+    fun importChinaHolidays() = locked {
         importChinaHolidaysInternal()
         reschedule()
     }
@@ -562,7 +571,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 新增（id=0）或编辑一段假期；开始晚于结束时自动交换。 */
-    fun saveHoliday(holiday: HolidayEntity) = viewModelScope.launch {
+    fun saveHoliday(holiday: HolidayEntity) = locked {
         val s = holiday.startEpochDay
         val e = holiday.endEpochDay
         val (ss, ee) = if (s <= e) s to e else e to s
@@ -571,14 +580,14 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 启用/停用某一段假期。 */
-    fun setHolidayEnabled(id: Int, enabled: Boolean) = viewModelScope.launch {
-        val h = db.holidayDao().getById(id) ?: return@launch
+    fun setHolidayEnabled(id: Int, enabled: Boolean) = locked {
+        val h = db.holidayDao().getById(id) ?: return@locked
         db.holidayDao().upsert(h.copy(enabled = enabled))
         reschedule()
     }
 
     /** 删除一段假期。 */
-    fun deleteHoliday(id: Int) = viewModelScope.launch { performDeleteHoliday(id) }
+    fun deleteHoliday(id: Int) = locked { performDeleteHoliday(id) }
 
     private suspend fun performDeleteHoliday(id: Int) {
         db.holidayDao().deleteById(id)
@@ -586,8 +595,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 删除假期并登记待撤销。 */
-    suspend fun deleteHolidayWithUndo(id: Int) {
-        val snapshot = db.holidayDao().getById(id) ?: return
+    suspend fun deleteHolidayWithUndo(id: Int) = ScheduleLock.withLock {
+        val snapshot = db.holidayDao().getById(id) ?: return@withLock
         performDeleteHoliday(id)
         _pendingUndo.value = PendingUndo.Holiday(
             snapshot,
@@ -596,13 +605,13 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun restoreHoliday(snapshot: HolidayEntity) = viewModelScope.launch {
+    fun restoreHoliday(snapshot: HolidayEntity) = locked {
         db.holidayDao().upsert(DeleteUndoPolicy.holidayForRestore(snapshot))
         reschedule()
     }
 
     /** 批量设置所有闹钟的“假期静音”开关。 */
-    fun setAllAlarmsMutedDuringHoliday(muted: Boolean) = viewModelScope.launch {
+    fun setAllAlarmsMutedDuringHoliday(muted: Boolean) = locked {
         db.alarmDao().setAllMutedDuringHoliday(muted)
         reschedule()
     }
@@ -611,17 +620,17 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     // 按日期闹钟（一次性）
     // ---------------------------------------------------------------------
 
-    fun setDateAlarmEnabled(alarm: DateAlarmEntity, enabled: Boolean) = viewModelScope.launch {
+    fun setDateAlarmEnabled(alarm: DateAlarmEntity, enabled: Boolean) = locked {
         db.dateAlarmDao().upsert(alarm.copy(enabled = enabled))
         reschedule()
     }
 
-    fun saveDateAlarm(alarm: DateAlarmEntity) = viewModelScope.launch {
+    fun saveDateAlarm(alarm: DateAlarmEntity) = locked {
         db.dateAlarmDao().upsert(alarm)
         reschedule()
     }
 
-    fun deleteDateAlarm(id: Int) = viewModelScope.launch { performDeleteDateAlarm(id) }
+    fun deleteDateAlarm(id: Int) = locked { performDeleteDateAlarm(id) }
 
     private suspend fun performDeleteDateAlarm(id: Int) {
         db.dateAlarmDao().getById(id)?.let { AlarmScheduler.cancelDateAlarm(getApplication(), it) }
@@ -630,8 +639,8 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 删除按日期闹钟并登记待撤销。 */
-    suspend fun deleteDateAlarmWithUndo(id: Int) {
-        val snapshot = db.dateAlarmDao().getById(id) ?: return
+    suspend fun deleteDateAlarmWithUndo(id: Int) = ScheduleLock.withLock {
+        val snapshot = db.dateAlarmDao().getById(id) ?: return@withLock
         performDeleteDateAlarm(id)
         _pendingUndo.value = PendingUndo.DateAlarm(
             snapshot,
@@ -640,7 +649,7 @@ class AlarmViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun restoreDateAlarm(snapshot: DateAlarmEntity) = viewModelScope.launch {
+    fun restoreDateAlarm(snapshot: DateAlarmEntity) = locked {
         db.dateAlarmDao().upsert(DeleteUndoPolicy.dateAlarmForRestore(snapshot))
         reschedule()
     }

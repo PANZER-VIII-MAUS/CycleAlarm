@@ -577,4 +577,5 @@
     <string name="err_backup_invalid_pre_alert">Backup contains an unsupported pre-alert interval</string>
     <string name="err_csv_too_large">CSV has too many rows or too much content; simplify it and retry</string>
     <string name="err_backup_missing_settings">Backup has no settings row, so the cycle length cannot be trusted; restore refused</string>
+    <string name="ring_multi_sessions">%1$d more alarms ringing</string>
 </resources>

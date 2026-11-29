@@ -52,4 +52,15 @@ class CsvSheetReaderTest {
         val sheets = CsvSheetReader().read(ByteArrayInputStream("0.34375,x".toByteArray()))
         assertTrue(sheets.single().rows[0][0].numeric == 0.34375)
     }
+    @Test
+    fun `too many rows are rejected`() {
+        val csv = buildString {
+            repeat(20_001) { append("a\n") }
+        }
+        val error = runCatching {
+            com.cyclealarm.app.importer.csv.CsvSheetReader()
+                .read(ByteArrayInputStream(csv.toByteArray()), null)
+        }.exceptionOrNull()
+        assertTrue("应因行数超限被拒绝", error is SheetReadException)
+    }
 }

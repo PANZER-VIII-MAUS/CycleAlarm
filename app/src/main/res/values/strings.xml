@@ -558,4 +558,5 @@
     <string name="err_backup_invalid_pre_alert">备份里有不受支持的提前提醒分钟数</string>
     <string name="err_csv_too_large">CSV 行数或内容超出限制，请精简后再导入</string>
     <string name="err_backup_missing_settings">备份缺少设置记录，无法保证周期一致，已拒绝恢复</string>
+    <string name="ring_multi_sessions">还有 %1$d 条闹钟在响</string>
 </resources>

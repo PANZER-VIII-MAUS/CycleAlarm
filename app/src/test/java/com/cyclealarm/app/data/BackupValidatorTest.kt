@@ -152,4 +152,20 @@ class BackupValidatorTest {
         )
         assertEquals(BackupValidator.Issue.CYCLE_LENGTH, BackupValidator.firstIssue(backup))
     }
+    @Test
+    fun `settings are required when scheduling data exists`() {
+        val backup = baseBackup(settings = null)
+        assertEquals(BackupValidator.Issue.SETTINGS_REQUIRED, BackupValidator.firstIssue(backup))
+    }
+
+    @Test
+    fun `duplicate snooze ids are rejected`() {
+        val now = System.currentTimeMillis() + 60_000
+        fun snooze(id: Long) = SnoozeEntity(
+            id = id, kind = AlarmScheduler.KIND_CYCLE, alarmId = 1, dayIndex = 0,
+            hour = 7, minute = 0, label = "", triggerAt = now, requestCode = 1
+        )
+        val backup = baseBackup(snoozes = listOf(snooze(1), snooze(1)))
+        assertEquals(BackupValidator.Issue.DUPLICATE_ID, BackupValidator.firstIssue(backup))
+    }
 }

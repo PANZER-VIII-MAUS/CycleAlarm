@@ -28,6 +28,10 @@ class AlarmImportWriter(private val context: Context) {
         val settings: AppSettingsEntity?,
         val dayPlans: List<DayPlanEntity> = emptyList(),
         val activityTypes: List<ActivityTypeEntity> = emptyList(),
+        /** 导入前的 snooze（0.6.14 起包含，撤销时完整恢复）。 */
+        val snoozes: List<SnoozeEntity> = emptyList(),
+        /** 快照是否包含 snooze：老快照没有，撤销时不能清掉当前 snooze。 */
+        val snoozesIncluded: Boolean = false,
         val batchId: Long = 0L
     )
 
@@ -68,6 +72,8 @@ class AlarmImportWriter(private val context: Context) {
             settings = db.settingsDao().get(),
             dayPlans = db.dayPlanDao().getAll(),
             activityTypes = db.activityTypeDao().getAll(),
+            snoozes = db.snoozeDao().getAll(),
+            snoozesIncluded = true,
             batchId = now
         )
         val snapshotPayload = ImportSnapshotCodec.encode(snapshot)
@@ -275,6 +281,12 @@ class AlarmImportWriter(private val context: Context) {
                 db.activityTypeDao().deleteAll()
                 snapshot.activityTypes.forEach { db.activityTypeDao().upsert(it) }
                 snapshot.dayPlans.forEach { db.dayPlanDao().upsert(it) }
+            }
+
+            // 0.6.14：撤销必须把导入前的 snooze 也恢复回来，否则「旧闹钟恢复了、稍后提醒丢了」
+            if (snapshot.snoozesIncluded) {
+                db.snoozeDao().deleteAll()
+                snapshot.snoozes.forEach { db.snoozeDao().insert(it) }
             }
 
             val planAlarmsToCancel = DayPlanAlarmSync.syncFromDatabaseOnly(db)
