@@ -238,6 +238,8 @@ class AlarmReceiver : BroadcastReceiver() {
 
                         // 兼容旧检查点：旧版本升级上来的第一轮仍按时间戳豁免，避免误报
                         ResyncCheckpoint.markFired(context, expectedAt)
+                        // 精确身份键：相邻闹钟不会因时间容差互相掩盖（第九轮 M1）
+                        ResyncCheckpoint.markFiredIdentity(context, kind, alarmId, expectedAt)
 
                         AlarmFireCoordinator.run(
                             shouldReschedule = !snoozed && kind == AlarmScheduler.KIND_CYCLE,

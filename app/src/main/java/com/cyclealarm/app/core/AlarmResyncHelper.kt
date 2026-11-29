@@ -146,6 +146,7 @@ object AlarmResyncHelper {
             settings = settings,
             holidays = holidays,
             firedAts = ResyncCheckpoint.recentFires(context, now),
+            firedKeys = ResyncCheckpoint.recentFiredIdentities(context, now),
             cycleNext = EffectiveTriggerPolicy.cycleTriggerResolver(context, settings, holidays),
             mutedDays = TemporaryMuteStore.mutedDays(context),
             isSkipped = { kind, alarmId, triggerAt ->

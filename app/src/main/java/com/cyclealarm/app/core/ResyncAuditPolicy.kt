@@ -54,6 +54,8 @@ object ResyncAuditPolicy {
         settings: AppSettingsEntity?,
         holidays: List<HolidayEntity>,
         firedAts: List<Long> = emptyList(),
+        /** 已响身份键（kind|alarmId|expectedAt）；为空时退回时间容差。 */
+        firedKeys: Set<String> = emptySet(),
         /** 生效触发点解析器；不传则按原始触发点算（纯逻辑测试用）。 */
         cycleNext: ((AlarmEntity, Long) -> Long?)? = null,
         /** 被「今天临时静音」的日期集合（由调用方从 SharedPreferences 读一次）。 */
@@ -110,11 +112,18 @@ object ResyncAuditPolicy {
             }
         }
 
-        // 正常响过的闹钟不能算漏响：与任一已响时间点落在容差内即豁免
-        // （用列表而不是单个时间戳，才能同时覆盖「稍后提醒」与「同一天多条闹钟」）
+        // 正常响过的闹钟不能算漏响：
+        // - 有身份键时按 `kind|alarmId|expectedAt` 精确豁免（相邻闹钟互不掩盖，第九轮 M1）；
+        // - 只有旧数据（无身份键）时才退回「2 分钟时间容差」，避免升级后误报历史漏响。
         val notFired = missed.filter { candidate ->
-            firedAts.none { fired ->
-                kotlin.math.abs(candidate.expectedAt - fired) <= FIRED_TOLERANCE_MS
+            if (firedKeys.isNotEmpty()) {
+                ResyncCheckpoint.firedIdentityKey(
+                    candidate.kind, candidate.alarmId, candidate.expectedAt
+                ) !in firedKeys
+            } else {
+                firedAts.none { fired ->
+                    kotlin.math.abs(candidate.expectedAt - fired) <= FIRED_TOLERANCE_MS
+                }
             }
         }
         return notFired.sortedBy { it.expectedAt }

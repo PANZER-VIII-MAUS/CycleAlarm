@@ -16,6 +16,7 @@ object ResyncCheckpoint {
     private const val KEY_LAST_MISSED_AT = "last_missed_at"
     private const val KEY_LAST_MISSED_COUNT = "last_missed_count"
     private const val KEY_RECENT_FIRES = "recent_fire_ats"
+    private const val KEY_FIRED_IDENTITIES = "fired_identities"
 
     private const val KEY_SELF_WRITE_AT = "last_self_write_at"
     private const val KEY_DIAG_AT = "last_diagnostic_at"
@@ -57,6 +58,39 @@ object ResyncCheckpoint {
             prefs(context).edit { putString(KEY_RECENT_FIRES, merged.joinToString(",")) }
         }
     }
+
+    /**
+     * 记录一次响铃的**身份键**：`kind|alarmId|expectedAt`。
+     *
+     * 只看时间戳时，相邻 1 分钟的两条闹钟会互相豁免（A 响了 → B 的漏响被容差掩盖）；
+     * 身份键让豁免精确到「具体哪条闹钟的哪次触发」（第九轮 M1）。
+     */
+    fun markFiredIdentity(context: Context, kind: String, alarmId: Int, expectedAt: Long) {
+        runCatching {
+            val keep = recentFiredIdentities(context, expectedAt)
+            val merged = (keep + firedIdentityKey(kind, alarmId, expectedAt))
+                .sorted()
+                .takeLast(MAX_RECENT_FIRES * 2)
+            prefs(context).edit { putString(KEY_FIRED_IDENTITIES, merged.joinToString("\n")) }
+        }
+    }
+
+    /** 最近 24 小时内的响铃身份键集合。 */
+    fun recentFiredIdentities(context: Context, now: Long): Set<String> {
+        val raw = runCatching {
+            prefs(context).getString(KEY_FIRED_IDENTITIES, null)
+        }.getOrNull() ?: return emptySet()
+        val floor = now - FIRE_HISTORY_WINDOW_MS
+        return raw.split('\n')
+            .mapNotNull { line ->
+                val at = line.substringAfterLast('|').toLongOrNull() ?: return@mapNotNull null
+                if (at in floor..now) line else null
+            }
+            .toSet()
+    }
+
+    fun firedIdentityKey(kind: String, alarmId: Int, expectedAt: Long): String =
+        "$kind|$alarmId|$expectedAt"
 
     /** 最近 24 小时内的响铃时间点（升序）。 */
     fun recentFires(context: Context, now: Long): List<Long> {

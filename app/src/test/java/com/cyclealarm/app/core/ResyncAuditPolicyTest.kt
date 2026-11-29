@@ -38,7 +38,8 @@ class ResyncAuditPolicyTest {
     private fun findMissed(
         cycle: List<AlarmEntity> = emptyList(),
         dates: List<DateAlarmEntity> = emptyList(),
-        firedAts: List<Long> = emptyList()
+        firedAts: List<Long> = emptyList(),
+        firedKeys: Set<String> = emptySet()
     ) = ResyncAuditPolicy.findMissed(
         now = nowMillis,
         lastCheckAt = lastCheck,
@@ -46,7 +47,8 @@ class ResyncAuditPolicyTest {
         dateAlarms = dates,
         settings = settings,
         holidays = emptyList(),
-        firedAts = firedAts
+        firedAts = firedAts,
+        firedKeys = firedKeys
     )
 
     @Test
@@ -127,5 +129,36 @@ class ResyncAuditPolicyTest {
     @Test
     fun `empty data yields nothing`() {
         assertTrue(findMissed().isEmpty())
+    }
+    @Test
+    fun `identity based exemption does not hide the adjacent alarm`() {
+        val a = cycleAlarm(id = 1, hour = 11, minute = 40)
+        val b = cycleAlarm(id = 2, hour = 11, minute = 41)
+        // A 真的响了（身份键只有 A），B 完全没响
+        val firedKeys = setOf(
+            ResyncCheckpoint.firedIdentityKey(AlarmScheduler.KIND_CYCLE, 1, at(11, 40))
+        )
+        val missed = findMissed(
+            cycle = listOf(a, b),
+            firedAts = listOf(at(11, 40)),
+            firedKeys = firedKeys
+        )
+        // 旧逻辑（2 分钟时间容差）会把 B 也豁免；身份匹配必须只豁免 A
+        assertEquals(1, missed.size)
+        assertEquals(2, missed.single().alarmId)
+    }
+
+    @Test
+    fun `identity based exemption still covers the exact alarm`() {
+        val a = cycleAlarm(id = 1, hour = 11, minute = 40)
+        val firedKeys = setOf(
+            ResyncCheckpoint.firedIdentityKey(AlarmScheduler.KIND_CYCLE, 1, at(11, 40))
+        )
+        val missed = findMissed(
+            cycle = listOf(a),
+            firedAts = listOf(at(11, 40)),
+            firedKeys = firedKeys
+        )
+        assertTrue(missed.isEmpty())
     }
 }
