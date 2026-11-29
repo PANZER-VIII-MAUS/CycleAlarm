@@ -613,9 +613,12 @@ object AlarmScheduler {
         if (!cancelled) Log.e(TAG, "cancel snooze PI failed kind=$kind alarmId=$alarmId")
         cleanupScope.launch {
             runCatching {
-                AppDatabase.get(appContext)
-                    .snoozeDao()
-                    .deleteByAlarm(kind, alarmId.toLong())
+                // 与 snoozeAt 共用同一把锁，并只删除「进入清理时已存在」的行，
+                // 避免把并发新建的 snooze 删掉（第九轮 H9）
+                ScheduleLock.withLock {
+                    val dao = AppDatabase.get(appContext).snoozeDao()
+                    dao.idsByAlarm(kind, alarmId.toLong()).forEach { dao.deleteById(it) }
+                }
             }.onFailure {
                 Log.e(TAG, "clear snooze db failed kind=$kind alarmId=$alarmId", it)
             }

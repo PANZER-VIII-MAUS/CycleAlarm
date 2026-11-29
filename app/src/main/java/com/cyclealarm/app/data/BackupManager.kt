@@ -73,8 +73,13 @@ object BackupManager {
             throw LocalizedFailure(issue.messageRes)
         }
 
-        // 恢复前先把「当前数据」落一份自动备份，误导入时还能救回来
-        val autoBackupPath = runCatching { writeAutoBackup(context, export(context)) }.getOrNull()
+        // 恢复前先把「当前数据」落一份自动备份，误导入时还能救回来。
+        // 失败必须中止恢复：没有回滚副本的破坏性恢复风险太大（第九轮 M5）
+        val autoBackupPath = runCatching { writeAutoBackup(context, export(context)) }
+            .getOrElse { error ->
+                Log.e(TAG, "pre-restore backup failed, abort restore", error)
+                throw LocalizedFailure(R.string.err_restore_pre_backup_failed)
+            }
 
         val db = AppDatabase.get(context)
         // 恢复前先记下当前库里的闹钟与 snooze：事务提交后要取消它们已武装的 PendingIntent

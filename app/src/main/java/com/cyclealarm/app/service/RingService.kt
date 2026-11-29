@@ -130,7 +130,8 @@ class RingService : Service() {
         if (foregrounded && !preview) {
             // 真正前台化成功才算「响过」（四轮复审 N3）：起不来时 rungAt 保持 null，
             // 漏响审计与「未被处理」提醒才能覆盖这种情况。
-            persistRingOutcome(kind, alarmId)
+            // 0.6.17（第九轮 H3）：把事件/snooze 作为参数传入，避免 IO 协程读到被下一条闹钟覆盖的成员
+            persistRingOutcome(kind, alarmId, ringEventId, snoozeId, snoozedStart)
         }
         launchRingActivity(
             kind, alarmId, dayIndex, hour, minute, label, originalHour, originalMinute, preview
@@ -215,7 +216,7 @@ class RingService : Service() {
                     onSnooze = {
                         releaseOverlay()
                         CoroutineScope(Dispatchers.IO).launch {
-                            runCatching {
+                            val scheduled = runCatching {
                                 AlarmScheduler.snoozeAt(
                                     context = this@RingService,
                                     kind = kind,
@@ -228,8 +229,9 @@ class RingService : Service() {
                                     originalHour = originalHour ?: hour,
                                     originalMinute = originalMinute ?: minute
                                 )
-                            }.onFailure { Log.e(TAG, "overlay snooze failed", it) }
-                            handler.post { stopRing() }
+                            }.onFailure { Log.e(TAG, "overlay snooze failed", it) }.getOrDefault(false)
+                            // 排期失败时保持响铃，否则用户以为「稍后」成功（第九轮 M3）
+                            if (scheduled) handler.post { stopRing() }
                         }
                     }
                 )
@@ -491,18 +493,24 @@ class RingService : Service() {
         return outcome.foregrounded
     }
 
-    /** 前台化成功之后：标记「真的响过」并消费这次 snooze 行。 */
-    private fun persistRingOutcome(kind: String, alarmId: Int) {
-        if (ringEventId <= 0L && !snoozedStart) return
+    /** 前台化成功之后：标记「真的响过」并消费这次 snooze 行（参数为不可变快照）。 */
+    private fun persistRingOutcome(
+        kind: String,
+        alarmId: Int,
+        capturedEventId: Long,
+        capturedSnoozeId: Long,
+        capturedSnoozedStart: Boolean
+    ) {
+        if (capturedEventId <= 0L && !capturedSnoozedStart) return
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
                 val db = AppDatabase.get(this@RingService)
-                if (ringEventId > 0L) {
-                    db.ringEventDao().markRung(ringEventId, System.currentTimeMillis())
+                if (capturedEventId > 0L) {
+                    db.ringEventDao().markRung(capturedEventId, System.currentTimeMillis())
                 }
-                if (snoozedStart) {
-                    if (snoozeId > 0L) {
-                        db.snoozeDao().deleteById(snoozeId)
+                if (capturedSnoozedStart) {
+                    if (capturedSnoozeId > 0L) {
+                        db.snoozeDao().deleteById(capturedSnoozeId)
                     } else {
                         db.snoozeDao().deleteByAlarm(kind, alarmId.toLong())
                     }

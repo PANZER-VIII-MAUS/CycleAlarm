@@ -181,6 +181,9 @@ interface SnoozeDao {
     @Query("DELETE FROM snoozes WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("SELECT id FROM snoozes WHERE kind = :kind AND alarmId = :alarmId")
+    suspend fun idsByAlarm(kind: String, alarmId: Long): List<Long>
+
     @Query("DELETE FROM snoozes WHERE kind = :kind AND alarmId = :alarmId")
     suspend fun deleteByAlarm(kind: String, alarmId: Long)
 

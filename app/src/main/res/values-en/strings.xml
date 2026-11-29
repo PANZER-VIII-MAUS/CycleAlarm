@@ -578,4 +578,5 @@
     <string name="err_csv_too_large">CSV has too many rows or too much content; simplify it and retry</string>
     <string name="err_backup_missing_settings">Backup has no settings row, so the cycle length cannot be trusted; restore refused</string>
     <string name="ring_multi_sessions">%1$d more alarms ringing</string>
+    <string name="err_restore_pre_backup_failed">Could not write the pre-restore backup (disk space or I/O); restore aborted</string>
 </resources>

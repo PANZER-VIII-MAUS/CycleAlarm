@@ -138,8 +138,9 @@ internal fun EditAlarmDialog(
                                 context,
                                 alarm.id,
                                 alarm.dayIndex,
-                                alarm.hour,
-                                alarm.minute,
+                                // 试听用编辑中的当前时间，而不是已保存的旧时间（第九轮 M7）
+                                hour,
+                                minute,
                                 label.trim().ifBlank { context.getString(R.string.alarm_fallback) } + context.getString(R.string.preview_suffix),
                                 snoozed = false,
                                 preview = true,
