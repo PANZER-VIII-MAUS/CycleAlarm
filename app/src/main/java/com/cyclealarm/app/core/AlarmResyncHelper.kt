@@ -21,7 +21,7 @@ import java.time.LocalDate
 object AlarmResyncHelper {
     private const val TAG = "AlarmResyncHelper"
 
-    suspend fun resyncAll(context: Context, auditMissed: Boolean = true): AlarmScheduler.RescheduleResult {
+    suspend fun resyncAll(context: Context, auditMissed: Boolean = true): AlarmScheduler.RescheduleResult = ScheduleLock.withLock {
         val db = AppDatabase.get(context)
         val now = System.currentTimeMillis()
 
@@ -79,7 +79,7 @@ object AlarmResyncHelper {
         // 排期变化后同步刷新桌面小组件（没有小组件时内部直接返回）
         runCatching { com.cyclealarm.app.widget.WidgetUpdater.updateAll(context) }
 
-        return AlarmScheduler.RescheduleResult(
+        return@withLock AlarmScheduler.RescheduleResult(
             attempted = reschedule.attempted + snoozes.size,
             failed = reschedule.failed + snoozeFailures
         )
