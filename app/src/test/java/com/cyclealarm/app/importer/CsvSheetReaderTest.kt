@@ -63,4 +63,23 @@ class CsvSheetReaderTest {
         }.exceptionOrNull()
         assertTrue("应因行数超限被拒绝", error is SheetReadException)
     }
+    @Test
+    fun `too many columns are rejected`() {
+        val csv = (1..201).joinToString(",") { "c$it" } + "\n"
+        val error = runCatching {
+            com.cyclealarm.app.importer.csv.CsvSheetReader()
+                .read(ByteArrayInputStream(csv.toByteArray()), null)
+        }.exceptionOrNull()
+        assertTrue("应因列数超限被拒绝", error is SheetReadException)
+    }
+
+    @Test
+    fun `over long single field is rejected`() {
+        val csv = "a" + "x".repeat(10_001) + "\n"
+        val error = runCatching {
+            com.cyclealarm.app.importer.csv.CsvSheetReader()
+                .read(ByteArrayInputStream(csv.toByteArray()), null)
+        }.exceptionOrNull()
+        assertTrue("应因字段过长被拒绝", error is SheetReadException)
+    }
 }

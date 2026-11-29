@@ -214,6 +214,9 @@ class RingActivity : ComponentActivity() {
         )
     }
 
+    /** 防重复点击「稍后」：双击时只允许第一次进入。 */
+    private val snoozeInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     @Composable
     private fun RingContent() {
         val state = ringState ?: return
@@ -235,7 +238,9 @@ class RingActivity : ComponentActivity() {
                 finishRing()
             },
             onSnooze = {
-                if (RingPreviewPolicy.allowSnooze(state.preview)) {
+                if (RingPreviewPolicy.allowSnooze(state.preview) &&
+                    snoozeInFlight.compareAndSet(false, true)
+                ) {
                     lifecycleScope.launch {
                         val scheduled = AlarmScheduler.snoozeAt(
                             context = this@RingActivity,
@@ -249,7 +254,7 @@ class RingActivity : ComponentActivity() {
                             originalHour = state.originalHour ?: state.hour,
                             originalMinute = state.originalMinute ?: state.minute
                         )
-                        if (scheduled) finishRing()
+                        if (scheduled) finishRing() else snoozeInFlight.set(false)
                     }
                 }
             }

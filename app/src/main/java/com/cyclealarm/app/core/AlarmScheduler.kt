@@ -504,6 +504,22 @@ object AlarmScheduler {
         minutes: Int = 10,
         originalHour: Int = hour,
         originalMinute: Int = minute
+    ): Boolean = com.cyclealarm.app.core.ScheduleLock.withLock {
+        // 并发「稍后」必须串行：否则可能出现「库是 B、系统排期是 A」（第八轮审查 §3）
+        snoozeAtLocked(context, kind, alarmId, dayIndex, hour, minute, label, minutes, originalHour, originalMinute)
+    }
+
+    private suspend fun snoozeAtLocked(
+        context: Context,
+        kind: String,
+        alarmId: Int,
+        dayIndex: Int,
+        hour: Int,
+        minute: Int,
+        label: String,
+        minutes: Int,
+        originalHour: Int,
+        originalMinute: Int
     ): Boolean {
         if (!RingLaunchValidator.hasValidAlarmId(alarmId) || minutes <= 0) return false
         val db = AppDatabase.get(context)
