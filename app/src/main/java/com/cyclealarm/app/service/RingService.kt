@@ -62,17 +62,8 @@ class RingService : Service() {
     private var ringEventId: Long = 0L
     private var snoozeId: Long = 0L
     private var snoozedStart: Boolean = false
-    /** 一轮响铃会话：多条闹钟同时触发时逐条记账，停止时统一确认（0.6.14 §2/O3）。 */
-    private data class RingingSession(
-        val kind: String,
-        val alarmId: Int,
-        val ringEventId: Long,
-        val snoozedStart: Boolean,
-        val snoozeId: Long
-    )
-
-    /** 当前正在响的全部会话（第一条是 UI 展示的主会话）。 */
-    private val activeSessions = mutableListOf<RingingSession>()
+    /** 当前正在响的全部会话（0.6.14：抽成可单测的纯逻辑跟踪器）。 */
+    private val sessionTracker = com.cyclealarm.app.core.RingSessionTracker()
 
     // 浮窗兜底：系统拦掉 Activity 时保证用户仍有「停止/稍后」可点
     private var overlay: RingOverlayController? = null
@@ -122,10 +113,15 @@ class RingService : Service() {
         snoozeId = intent.getLongExtra(AlarmScheduler.EXTRA_SNOOZE_ID, 0L)
         snoozedStart = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZED, false)
         if (!preview) {
-            val same = activeSessions.indexOfFirst { it.kind == kind && it.alarmId == alarmId }
-            if (same >= 0) activeSessions.removeAt(same)
-            activeSessions += RingingSession(kind, alarmId, ringEventId, snoozedStart, snoozeId)
-            _activeCount.value = activeSessions.size
+            _activeCount.value = sessionTracker.add(
+                com.cyclealarm.app.core.RingSessionTracker.Session(
+                    kind = kind,
+                    alarmId = alarmId,
+                    ringEventId = ringEventId,
+                    snoozedStart = snoozedStart,
+                    snoozeId = snoozeId
+                )
+            )
         }
         _isRinging.value = true
         val foregrounded = startAsForeground(
@@ -355,11 +351,11 @@ class RingService : Service() {
         // 用户主动停止 = 「已处理」；超时自动停止不算（仍应计入漏响），预览试听也不算。
         // 同一服务被多次启动时，被覆盖的旧会话也必须一起确认，否则历史页永远显示「未处理」
         // （0.6.12 审查 §2/O3）。
+        val drained = sessionTracker.drain()
         val toAck = if (previewMode || timedOut) emptyList() else {
-            activeSessions.map { Triple(it.kind, it.alarmId, it.ringEventId) } +
+            drained.map { Triple(it.kind, it.alarmId, it.ringEventId) } +
                 listOf(Triple(currentKind, currentAlarmId, ringEventId))
         }
-        activeSessions.clear()
         _activeCount.value = 0
         if (toAck.isNotEmpty()) {
             CoroutineScope(Dispatchers.IO).launch {
