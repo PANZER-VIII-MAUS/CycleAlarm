@@ -245,14 +245,18 @@ class AlarmReceiver : BroadcastReceiver() {
                                 // 周期闹钟响铃后立即计算下一次触发（假期自动跳过/恢复的逻辑在这里生效）；
                                 // 按日期闹钟是一次性的，触发后其时间点已过，无需再排期。
                                 val db = AppDatabase.get(context)
-                                val alarm = db.alarmDao().getById(alarmId)
-                                if (alarm != null && alarm.enabled) {
-                                    AlarmScheduler.scheduleAlarm(
-                                        context,
-                                        alarm,
-                                        db.settingsDao().get(),
-                                        db.holidayDao().getAll()
-                                    )
+                                // 在锁内重新读取并排期：FIRE 路径此前先读实体再排期，
+                                // 期间用户保存的新时间可能被旧实体覆盖（第九轮 H8）
+                                com.cyclealarm.app.core.ScheduleLock.withLock {
+                                    val fresh = db.alarmDao().getById(alarmId)
+                                    if (fresh != null && fresh.enabled) {
+                                        AlarmScheduler.scheduleAlarm(
+                                            context,
+                                            fresh,
+                                            db.settingsDao().get(),
+                                            db.holidayDao().getAll()
+                                        )
+                                    }
                                 }
                             },
                             startService = {

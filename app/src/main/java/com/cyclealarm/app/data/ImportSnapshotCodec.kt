@@ -220,12 +220,16 @@ object ImportSnapshotCodec {
             }
         }
 
+        // V2 起快照固定包含 day_plans / activity_types：空列表也是有效内容
+        val includesPlans = header != HEADER_V1
         return AlarmImportWriter.Snapshot(
             alarms = alarms,
             dateAlarms = dateAlarms,
             settings = settings,
             dayPlans = dayPlans,
             activityTypes = activityTypes,
+            dayPlansIncluded = includesPlans,
+            activityTypesIncluded = includesPlans,
             snoozes = snoozes,
             snoozesIncluded = header == HEADER_V4,
             batchId = batchId

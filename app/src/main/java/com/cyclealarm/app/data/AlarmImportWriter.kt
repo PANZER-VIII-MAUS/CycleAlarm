@@ -28,6 +28,10 @@ class AlarmImportWriter(private val context: Context) {
         val settings: AppSettingsEntity?,
         val dayPlans: List<DayPlanEntity> = emptyList(),
         val activityTypes: List<ActivityTypeEntity> = emptyList(),
+        /** 快照是否包含 day_plans（V2+）：空列表也是有效内容，撤销时必须清空当前安排。 */
+        val dayPlansIncluded: Boolean = true,
+        /** 快照是否包含 activity_types（V2+）。 */
+        val activityTypesIncluded: Boolean = true,
         /** 导入前的 snooze（0.6.14 起包含，撤销时完整恢复）。 */
         val snoozes: List<SnoozeEntity> = emptyList(),
         /** 快照是否包含 snooze：老快照没有，撤销时不能清掉当前 snooze。 */
@@ -40,7 +44,9 @@ class AlarmImportWriter(private val context: Context) {
         val dateCount: Int,
         val switchedToWeekly: Boolean,
         /** 因未确认循环切换而被跳过的周条目数（正常 UI 路径为 0）。 */
-        val skippedWeeklyCount: Int = 0
+        val skippedWeeklyCount: Int = 0,
+        /** 导入后重排是否有失败项（数据已写入，但可能没排上系统闹钟；第九轮 M6）。 */
+        val rescheduleFailed: Boolean = false
     )
 
     private data class TransactionWrite(
@@ -62,6 +68,16 @@ class AlarmImportWriter(private val context: Context) {
         entries: List<ImportedEntry>,
         overwrite: Boolean,
         weeklySwitchConfirmed: Boolean = false
+    ): WriteResult = com.cyclealarm.app.core.ScheduleLock.withLock {
+        // 0.6.17（第九轮 H5）：快照读取 + 导入写入 + 排期重建在同一把锁里，
+        // 避免读到旧状态后在写入时数据已变（响铃 snooze / 编辑保存等）。
+        writeLocked(entries, overwrite, weeklySwitchConfirmed)
+    }
+
+    private suspend fun writeLocked(
+        entries: List<ImportedEntry>,
+        overwrite: Boolean,
+        weeklySwitchConfirmed: Boolean
     ): WriteResult {
         val db = AppDatabase.get(context)
         val now = System.currentTimeMillis()
@@ -160,9 +176,11 @@ class AlarmImportWriter(private val context: Context) {
         }
 
         cancelSchedules(transaction.alarmsToCancel, transaction.dateAlarmsToCancel)
-        runCatching { AlarmResyncHelper.resyncAll(context, auditMissed = false) }
+        val resyncOutcome = runCatching { AlarmResyncHelper.resyncAll(context, auditMissed = false) }
             .onFailure { Log.e(TAG, "resync after import failed", it) }
-        return transaction.result
+        val resyncFailed = resyncOutcome.isFailure ||
+            (resyncOutcome.getOrNull()?.allSucceeded == false)
+        return transaction.result.copy(rescheduleFailed = resyncFailed)
     }
 
     /** 切到「每周」循环；只改数据库，排期由调用方在事务提交后处理。 */
@@ -208,9 +226,11 @@ class AlarmImportWriter(private val context: Context) {
         val extraAlarms: Int = 0,
         val extraDateAlarms: Int = 0,
         val extraTypes: Int = 0,
-        val extraPlans: Int = 0
+        val extraPlans: Int = 0,
+        /** 导入后新建、撤销会回滚掉的 snooze 数（第九轮 H7）。 */
+        val extraSnoozes: Int = 0
     ) {
-        val total: Int get() = extraAlarms + extraDateAlarms + extraTypes + extraPlans
+        val total: Int get() = extraAlarms + extraDateAlarms + extraTypes + extraPlans + extraSnoozes
         val hasExtras: Boolean get() = total > 0
     }
 
@@ -241,12 +261,17 @@ class AlarmImportWriter(private val context: Context) {
         val snapshotDate = snapshot.dateAlarms.map { it.id }.toSet()
         val snapshotTypes = snapshot.activityTypes.map { it.id }.toSet()
         val snapshotPlans = snapshot.dayPlans.map { it.dayIndex }.toSet()
+        val currentSnoozes = db.snoozeDao().getAll()
+        val snapshotSnoozeKeys = snapshot.snoozes.map { it.kind to it.alarmId }.toSet()
 
         return UndoPreview(
             extraAlarms = (currentAlarms - snapshotAlarms).size,
             extraDateAlarms = (currentDate - snapshotDate).size,
-            extraTypes = if (snapshotTypes.isEmpty()) 0 else (currentTypes - snapshotTypes).size,
-            extraPlans = if (snapshotPlans.isEmpty()) 0 else (currentPlans - snapshotPlans).size
+            extraTypes = if (snapshot.activityTypesIncluded) (currentTypes - snapshotTypes).size else 0,
+            extraPlans = if (snapshot.dayPlansIncluded) (currentPlans - snapshotPlans).size else 0,
+            extraSnoozes = if (snapshot.snoozesIncluded) {
+                currentSnoozes.count { (it.kind to it.alarmId) !in snapshotSnoozeKeys }
+            } else 0
         )
     }
 
@@ -269,14 +294,16 @@ class AlarmImportWriter(private val context: Context) {
 
             val currentAlarms = db.alarmDao().getAll()
             val currentDated = db.dateAlarmDao().getAll()
+            val currentSnoozes = db.snoozeDao().getAll()
             db.alarmDao().deleteAll()
             db.dateAlarmDao().deleteAll()
             snapshot.alarms.forEach { db.alarmDao().upsert(it) }
             db.dateAlarmDao().upsertAll(snapshot.dateAlarms)
             snapshot.settings?.let { db.settingsDao().upsert(it) }
 
-            // v2 快照：安排与安排类型一并恢复；v1 老快照这两项为空 → 不动用户当前安排
-            if (snapshot.dayPlans.isNotEmpty() || snapshot.activityTypes.isNotEmpty()) {
+            // v2+ 快照：安排与安排类型一并恢复（空列表也要清空当前安排）；
+            // v1 老快照两项都标记为未包含 → 不动用户当前安排（第九轮 H6）
+            if (snapshot.dayPlansIncluded || snapshot.activityTypesIncluded) {
                 db.dayPlanDao().deleteAll()
                 db.activityTypeDao().deleteAll()
                 snapshot.activityTypes.forEach { db.activityTypeDao().upsert(it) }
@@ -287,6 +314,22 @@ class AlarmImportWriter(private val context: Context) {
             if (snapshot.snoozesIncluded) {
                 db.snoozeDao().deleteAll()
                 snapshot.snoozes.forEach { db.snoozeDao().insert(it) }
+                // 导入后新建、且父闹钟在快照里仍然有效的 snooze 保留下来，
+                // 不再静默删除（第九轮 H7）
+                val snapshotKeys = snapshot.snoozes.map { it.kind to it.alarmId }.toSet()
+                currentSnoozes
+                    .filter { (it.kind to it.alarmId) !in snapshotKeys && it.triggerAt > now }
+                    .filter { snooze ->
+                        when (snooze.kind) {
+                            AlarmScheduler.KIND_DATE -> snapshot.dateAlarms.any {
+                                it.id.toLong() == snooze.alarmId && it.enabled
+                            }
+                            else -> snapshot.alarms.any {
+                                it.id.toLong() == snooze.alarmId && it.enabled
+                            }
+                        }
+                    }
+                    .forEach { runCatching { db.snoozeDao().insert(it) } }
             }
 
             val planAlarmsToCancel = DayPlanAlarmSync.syncFromDatabaseOnly(db)
