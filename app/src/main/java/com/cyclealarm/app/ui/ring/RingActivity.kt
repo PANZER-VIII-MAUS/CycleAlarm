@@ -121,24 +121,33 @@ class RingActivity : ComponentActivity() {
         applyIntent(intent)
     }
 
-    /** 服务停止后界面跟随退出（同进程 StateFlow，无跨进程开销）。 */
+    /**
+     * 服务停止后界面跟随退出（同进程 StateFlow，无跨进程开销）。
+     *
+     * 0.6.16：不再用 `repeatOnLifecycle(RESUMED)` 包裹——页面被 Home/锁屏压到后台时
+     * 收集会被暂停，服务在后台停止后再回来就停在「已停止的黑屏页」。这里改为
+     * lifecycleScope 常驻收集：服务一停就 finish（后台 finish 是安全的，用户回到 App
+     * 会落在主界面）。
+     */
     private fun followServiceState() {
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                // 从后台回来时服务可能已经停止：此时不会再收到 true→false 的边沿，
-                // 直接检查当前状态并退出（0.6.12 审查 O2）
-                var seenRinging = RingService.isRinging.value
+            var seenRinging = RingService.isRinging.value
+            if (!seenRinging) {
+                // 竞态兜底：服务可能还没把 isRinging 置 true，给它 400ms
+                kotlinx.coroutines.delay(400)
+                seenRinging = RingService.isRinging.value
                 if (!seenRinging) {
-                    kotlinx.coroutines.delay(400)
-                    seenRinging = RingService.isRinging.value
-                    if (!seenRinging) finish()
+                    android.util.Log.d("RingActivity", "finish on create/resume: service already stopped")
+                    finish()
+                    return@launch
                 }
-                RingService.isRinging.collect { ringing ->
-                    if (ringing) {
-                        seenRinging = true
-                    } else if (seenRinging) {
-                        finish()
-                    }
+            }
+            RingService.isRinging.collect { ringing ->
+                if (ringing) {
+                    seenRinging = true
+                } else if (seenRinging) {
+                    android.util.Log.d("RingActivity", "finish: service stopped (page backgrounded or visible)")
+                    finish()
                 }
             }
         }
