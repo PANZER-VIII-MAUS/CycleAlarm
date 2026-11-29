@@ -37,8 +37,8 @@ android {
         applicationId = "com.cyclealarm.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 44
-        versionName = "0.6.16"
+        versionCode = 45
+        versionName = "0.6.17"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
