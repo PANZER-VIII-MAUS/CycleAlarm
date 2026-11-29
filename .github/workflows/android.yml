@@ -43,13 +43,29 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric 的 SDK jar 默认由测试进程用 HttpURLConnection 从 maven 下载；
+      # CI 网络抖动会直接 IOException 把测试打挂（run #111/#115）。缓存 ~/.m2 后命中即不再联网。
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-sdk-${{ runner.os }}-
+
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
       - name: Test, lint and build (both flavors + AAB)
         run: |
-          ./gradlew "$DIRECT_TEST" "$DIRECT_LINT" lintPlayDebug testPlayDebugUnitTest \
-            assembleDirectDebug assembleDirectRelease assemblePlayRelease bundlePlayRelease
+          run_gradle() {
+            ./gradlew "$DIRECT_TEST" "$DIRECT_LINT" lintPlayDebug testPlayDebugUnitTest assembleDirectDebug assembleDirectRelease assemblePlayRelease bundlePlayRelease
+          }
+          if ! run_gradle; then
+            echo "::warning::Gradle 失败，可能是 Robolectric SDK 下载抖动；10 秒后重试一次"
+            sleep 10
+            run_gradle
+          fi
 
       # 上架包必须在 manifest 层面真的没有常驻守护服务（不只是 BuildConfig 默认值）
       # 交付物是 AAB，必须验证 AAB 内部的 manifest（而不是 intermediates 里的副本）
