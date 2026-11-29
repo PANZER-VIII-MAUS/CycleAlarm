@@ -25,6 +25,7 @@ object BackupValidator {
         HOLIDAY_RANGE(R.string.err_backup_invalid_holiday),
         SNOOZE(R.string.err_backup_invalid_snooze),
         SETTINGS_ID(R.string.err_backup_invalid_settings),
+        SETTINGS_REQUIRED(R.string.err_backup_missing_settings),
         PRE_ALERT(R.string.err_backup_invalid_pre_alert)
     }
 
@@ -35,6 +36,12 @@ object BackupValidator {
 
     fun firstIssue(backup: BackupCodec.Backup): Issue? {
         val settings = backup.settings
+        // 有闹钟/安排却没有设置行时，恢复会沿用「当前设备」的周期配置，
+        // 与备份里的 dayIndex 不匹配，闹钟永远不触发（0.6.12 审查 §10）
+        val hasSchedulingData = backup.alarms.isNotEmpty() ||
+            backup.dateAlarms.isNotEmpty() ||
+            backup.dayPlans.isNotEmpty()
+        if (hasSchedulingData && settings == null) return Issue.SETTINGS_REQUIRED
         val cycleLength = settings?.cycleLength ?: 7
         if (cycleLength !in 1..31) return Issue.CYCLE_LENGTH
         if (settings != null) {
@@ -98,6 +105,9 @@ object BackupValidator {
         if (backup.snoozes.map { it.kind to it.alarmId }.toSet().size != backup.snoozes.size) {
             return Issue.DUPLICATE_ID
         }
+        // 主键重复 + REPLACE 插入会静默少行，且 BackupSummary 仍报原数量（0.6.12 审查 §5.1）
+        if (backup.snoozes.any { it.id < 0L }) return Issue.ID_RANGE
+        if (backup.snoozes.map { it.id }.toSet().size != backup.snoozes.size) return Issue.DUPLICATE_ID
         return null
     }
 }

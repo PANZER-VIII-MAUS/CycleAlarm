@@ -31,7 +31,11 @@ object AlarmResyncHelper {
         val settings = db.settingsDao().get()
         val holidays = db.holidayDao().getAll()
 
-        if (auditMissed) {
+        // 间隔不足 10 分钟时 findMissed 会直接返回空：这时不能推进 checkpoint，
+        // 否则窗口内的漏响会被永久跳过（0.6.12 审查 §8）
+        val didAudit = auditMissed &&
+            ResyncAuditPolicy.shouldAudit(ResyncCheckpoint.lastCheckAt(context), now)
+        if (didAudit) {
             auditMissed(context, now, cycleAlarms, dateAlarms, settings, holidays)
         }
 
@@ -67,7 +71,7 @@ object AlarmResyncHelper {
         }
 
         reconcileNextAlarm(context, now, cycleAlarms, dateAlarms, settings, holidays)
-        if (auditMissed) {
+        if (didAudit) {
             // 只有真的审计了这一段时间才能推进 checkpoint。
             // auditMissed=false（改时间/时区、手动重排等）推进的话，待上报的「未响事件」会被吞掉
             ResyncCheckpoint.markChecked(context, now)

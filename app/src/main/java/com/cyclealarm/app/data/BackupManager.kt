@@ -41,16 +41,20 @@ object BackupManager {
 
     suspend fun export(context: Context): String {
         val db = AppDatabase.get(context)
-        val backup = BackupCodec.Backup(
-            settings = db.settingsDao().get(),
-            alarms = db.alarmDao().getAll(),
-            dateAlarms = db.dateAlarmDao().getAll(),
-            activityTypes = db.activityTypeDao().getAll(),
-            dayPlans = db.dayPlanDao().getAll(),
-            holidays = db.holidayDao().getAll(),
-            snoozes = db.snoozeDao().getAll(),
-            exportedAt = System.currentTimeMillis()
-        )
+        // 一致性快照：七张表必须在同一个事务里读，否则可能拼出「新设置 + 旧闹钟」这种
+        // 自身都恢复不了的备份（0.6.12 审查 §9）
+        val backup = db.withTransaction {
+            BackupCodec.Backup(
+                settings = db.settingsDao().get(),
+                alarms = db.alarmDao().getAll(),
+                dateAlarms = db.dateAlarmDao().getAll(),
+                activityTypes = db.activityTypeDao().getAll(),
+                dayPlans = db.dayPlanDao().getAll(),
+                holidays = db.holidayDao().getAll(),
+                snoozes = db.snoozeDao().getAll(),
+                exportedAt = System.currentTimeMillis()
+            )
+        }
         return BackupCodec.encode(backup)
     }
 
@@ -95,7 +99,8 @@ object BackupManager {
             backup.alarms.forEach { db.alarmDao().upsert(it) }
             backup.dateAlarms.forEach { db.dateAlarmDao().upsert(it) }
             backup.holidays.forEach { db.holidayDao().upsert(it) }
-            backup.snoozes.forEach { runCatching { db.snoozeDao().insert(it) } }
+            // 恢复必须严格：主键冲突要让整个事务失败，而不是静默覆盖成更少的行
+            backup.snoozes.forEach { db.snoozeDao().insertStrict(it) }
         }
 
         // 事务已提交：先取消恢复前的旧排期（snooze / 主闹钟 / 提前提醒），再按备份内容重排

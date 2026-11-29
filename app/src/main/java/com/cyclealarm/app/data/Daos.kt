@@ -174,6 +174,10 @@ interface SnoozeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(snooze: SnoozeEntity): Long
 
+    /** 严格插入：主键/唯一键冲突直接抛异常，供「恢复备份」用（不允许静默覆盖少行）。 */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertStrict(snooze: SnoozeEntity): Long
+
     @Query("DELETE FROM snoozes WHERE id = :id")
     suspend fun deleteById(id: Long)
 

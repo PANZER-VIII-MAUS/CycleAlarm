@@ -14,11 +14,27 @@ import java.nio.charset.CodingErrorAction
  */
 class CsvSheetReader : SheetReader {
 
+    private companion object {
+        /** 最大字符数（10 MiB 文件解码后可能更大）。 */
+        const val MAX_CHARS = 16_000_000
+        /** 最大行数：每行会创建一个 List + 若干 Cell，10 MiB 的 "a\n" 可放大到 500 万行。 */
+        const val MAX_ROWS = 20_000
+    }
+
     override fun read(input: InputStream, sheetName: String?): List<Sheet> {
         try {
             val bytes = input.readBytes()
             if (bytes.isEmpty()) throw SheetReadException(messageRes = com.cyclealarm.app.R.string.err_csv_empty)
             val text = decode(bytes)
+            // 先做便宜的预算检查再解析：避免「小文件 → 数百万对象」的 OOM（0.6.12 审查 §11）
+            if (text.length > MAX_CHARS) {
+                throw SheetReadException(messageRes = com.cyclealarm.app.R.string.err_csv_too_large)
+            }
+            var lineCount = 1
+            for (ch in text) if (ch == '\n') lineCount++
+            if (lineCount > MAX_ROWS) {
+                throw SheetReadException(messageRes = com.cyclealarm.app.R.string.err_csv_too_large)
+            }
             val delimiter = detectDelimiter(text)
             val rows = parseRows(text, delimiter)
             if (rows.isEmpty()) throw SheetReadException(messageRes = com.cyclealarm.app.R.string.err_csv_no_data)

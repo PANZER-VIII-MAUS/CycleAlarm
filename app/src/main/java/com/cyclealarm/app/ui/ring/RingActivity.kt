@@ -158,7 +158,14 @@ class RingActivity : ComponentActivity() {
         } else {
             null
         }
-        if (!RingLaunchValidator.isValid(alarmId, kind, dayIndex, hour, minute)) {
+        val previewMode = source.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false)
+        // 试听发生在「保存前」，此时还没有真实 id：预览模式不要求 alarmId>0，
+        // 但仍要求时间字段合法（0.6.12 审查 §6）
+        if (previewMode) {
+            if (kind.isNullOrBlank() || hour !in 0..23 || minute !in 0..59) {
+                finish(); return
+            }
+        } else if (!RingLaunchValidator.isValid(alarmId, kind, dayIndex, hour, minute)) {
             finish()
             return
         }

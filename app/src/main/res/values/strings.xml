@@ -556,4 +556,6 @@
     <string name="guard_on_failed">已开启（但服务启动失败，可能被系统限制）</string>
     <string name="err_backup_invalid_settings">备份里的设置行不合法（应只有一行且 ID=1）</string>
     <string name="err_backup_invalid_pre_alert">备份里有不受支持的提前提醒分钟数</string>
+    <string name="err_csv_too_large">CSV 行数或内容超出限制，请精简后再导入</string>
+    <string name="err_backup_missing_settings">备份缺少设置记录，无法保证周期一致，已拒绝恢复</string>
 </resources>

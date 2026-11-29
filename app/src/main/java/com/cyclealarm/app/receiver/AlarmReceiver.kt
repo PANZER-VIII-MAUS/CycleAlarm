@@ -174,20 +174,29 @@ class AlarmReceiver : BroadcastReceiver() {
                         val rampVolume = intent.getBooleanExtra(AlarmScheduler.EXTRA_RAMP_VOLUME, false)
 
                         // 幽灵守护：系统里可能残留「已被删除/已停用」的闹钟 PendingIntent。
-                        // 这种情况下不能响铃，否则用户会听到一条已不存在的闹钟。
-                        if (!snoozed) {
-                            val stillActive = runCatching {
-                                val db = AppDatabase.get(context)
-                                if (kind == AlarmScheduler.KIND_DATE) {
-                                    db.dateAlarmDao().getAll().any { it.id == alarmId && it.enabled }
-                                } else {
-                                    db.alarmDao().getById(alarmId)?.enabled == true
-                                }
-                            }.getOrDefault(true)
-                            if (!stillActive) {
-                                Log.w(TAG, "stale fire for missing/disabled alarm id=$alarmId, ignored")
-                                return@launch
+                        // 延迟投递/进程重启后的 snooze 同样会走到这里，必须一起校验（0.6.12 审查 §5）
+                        val stillActive = runCatching {
+                            val db = AppDatabase.get(context)
+                            if (kind == AlarmScheduler.KIND_DATE) {
+                                db.dateAlarmDao().getAll().any { it.id == alarmId && it.enabled }
+                            } else {
+                                db.alarmDao().getById(alarmId)?.enabled == true
                             }
+                        }.getOrDefault(true)
+                        if (!stillActive) {
+                            Log.w(TAG, "stale ${if (snoozed) "snooze " else ""}fire for missing/disabled alarm id=$alarmId, ignored")
+                            // 顺手清掉残留的 snooze 记录与系统排期，避免每次重启都再响一次
+                            runCatching {
+                                val db = AppDatabase.get(context)
+                                if (snoozeId > 0L) {
+                                    db.snoozeDao().getById(snoozeId)?.let { stale ->
+                                        AlarmScheduler.cancelStoredSnooze(context, stale)
+                                        db.snoozeDao().deleteById(stale.id)
+                                    }
+                                }
+                                AlarmScheduler.clearSnoozeForAlarm(context, kind, alarmId)
+                            }.onFailure { Log.e(TAG, "cleanup stale snooze failed", it) }
+                            return@launch
                         }
 
                         // v9：先登记一条「应有事件」，再靠 rungAt 区分「真的响了」与「响铃失败」。
@@ -199,7 +208,9 @@ class AlarmReceiver : BroadcastReceiver() {
                                 originalHour!!, originalMinute!!, firedNow
                             )
                         } else {
-                            AlarmScheduler.expectedMillisOfToday(hour, minute, firedNow)
+                            // 普通闹钟也可能延迟投递（23:59 的闹钟 00:01 才到）：
+                            // 用「可回退一天」的算法反推原定时刻，否则会记成未来时间并误报漏响
+                            AlarmScheduler.expectedMillisOfOriginal(hour, minute, firedNow)
                         }
                         // 幂等登记：同一触发点重复触发（如 snooze 再响）必须拿到已有行 id，
                         // 否则 markRung 写不进去，这次响铃会被误判成「漏响」（五轮复审 B#2）

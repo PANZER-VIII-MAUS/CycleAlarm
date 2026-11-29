@@ -587,18 +587,21 @@ object AlarmScheduler {
     fun clearSnoozeForAlarm(context: Context, kind: String, alarmId: Int) {
         if (!RingLaunchValidator.hasValidAlarmId(alarmId)) return
         val appContext = context.applicationContext
+        // 系统排期必须「同步」取消：放进协程里一旦进程被杀，残留 PendingIntent 还会响
+        // （0.6.12 审查 §5）
+        val cancelled = runCatching {
+            val am = appContext.getSystemService(AlarmManager::class.java) ?: return@runCatching false
+            cancelByRequestCode(appContext, am, snoozeRequestCode(kind, alarmId))
+            true
+        }.getOrDefault(false)
+        if (!cancelled) Log.e(TAG, "cancel snooze PI failed kind=$kind alarmId=$alarmId")
         cleanupScope.launch {
             runCatching {
-                // 先取消排期，避免「库清了但闹钟还响」
-                val am = appContext.getSystemService(AlarmManager::class.java)
-                if (am != null) {
-                    cancelByRequestCode(appContext, am, snoozeRequestCode(kind, alarmId))
-                }
                 AppDatabase.get(appContext)
                     .snoozeDao()
                     .deleteByAlarm(kind, alarmId.toLong())
             }.onFailure {
-                Log.e(TAG, "clear snooze failed kind=$kind alarmId=$alarmId", it)
+                Log.e(TAG, "clear snooze db failed kind=$kind alarmId=$alarmId", it)
             }
         }
     }
