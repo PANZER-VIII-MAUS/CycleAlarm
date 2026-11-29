@@ -263,7 +263,29 @@ class RingActivity : ComponentActivity() {
                             originalHour = state.originalHour ?: state.hour,
                             originalMinute = state.originalMinute ?: state.minute
                         )
-                        if (scheduled) finishRing() else snoozeInFlight.set(false)
+                        if (scheduled) {
+                            // 多条闹钟同时响时，「稍后」必须把其它会话也安排上，
+                            // 否则它们会被 onDestroy 统一确认却没得到任何处理（第九轮 H1）
+                            runCatching {
+                                RingService.drainOtherSessions(state.kind, state.alarmId).forEach { other ->
+                                    AlarmScheduler.snoozeAt(
+                                        context = this@RingActivity,
+                                        kind = other.kind,
+                                        alarmId = other.alarmId,
+                                        dayIndex = other.dayIndex,
+                                        hour = other.hour,
+                                        minute = other.minute,
+                                        label = other.label,
+                                        minutes = snoozeMinutes,
+                                        originalHour = other.originalHour ?: other.hour,
+                                        originalMinute = other.originalMinute ?: other.minute
+                                    )
+                                }
+                            }.onFailure { android.util.Log.e("RingActivity", "snooze others failed", it) }
+                            finishRing()
+                        } else {
+                            snoozeInFlight.set(false)
+                        }
                     }
                 }
             }

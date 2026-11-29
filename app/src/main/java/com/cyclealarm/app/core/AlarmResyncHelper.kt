@@ -24,6 +24,12 @@ object AlarmResyncHelper {
     suspend fun resyncAll(context: Context, auditMissed: Boolean = true): AlarmScheduler.RescheduleResult = ScheduleLock.withLock {
         val db = AppDatabase.get(context)
         val now = System.currentTimeMillis()
+        // 系统时间被向前跳超过审计窗口（>24h）时，这段窗口不可信；
+        // 直接把检查点锚到今天，否则 shouldAudit 会永久返回 false（第九轮 M2）
+        val lastCheckBefore = ResyncCheckpoint.lastCheckAt(context)
+        if (lastCheckBefore > 0L && now - lastCheckBefore > ResyncAuditPolicy.MAX_LOOKBACK_MS) {
+            ResyncCheckpoint.markChecked(context, now)
+        }
 
         // 先读数据（含已过期的按日期闹钟）再做审计：否则「跨天的日期闹钟」会被提前清掉而漏报
         val cycleAlarms = db.alarmDao().getAll()
@@ -39,8 +45,18 @@ object AlarmResyncHelper {
             auditMissed(context, now, cycleAlarms, dateAlarms, settings, holidays)
         }
 
-        // 审计完成后再清理已过期的按日期闹钟
-        runCatching { db.dateAlarmDao().deleteBefore(LocalDate.now().toEpochDay()) }
+        // 审计完成后再清理已过期的按日期闹钟；但仍有未到期 snooze 的父闹钟要保留，
+        // 否则 23:55 的日期闹钟 snooze 到 00:05 会被重排清掉（第九轮 H4）
+        runCatching {
+            val today = LocalDate.now().toEpochDay()
+            val protectedIds = db.snoozeDao().getAll()
+                .filter { it.kind == AlarmScheduler.KIND_DATE && it.triggerAt > now }
+                .map { it.alarmId.toInt() }
+                .toSet()
+            db.dateAlarmDao().getAll()
+                .filter { it.epochDay < today && it.id !in protectedIds }
+                .forEach { db.dateAlarmDao().deleteById(it.id) }
+        }
 
         // 响铃事件只保留最近 7 天，避免无限增长
         runCatching { db.ringEventDao().deleteBefore(now - 7L * 24 * 60 * 60_000L) }

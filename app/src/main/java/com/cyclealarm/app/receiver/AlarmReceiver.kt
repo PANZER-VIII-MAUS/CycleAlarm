@@ -72,9 +72,10 @@ class AlarmReceiver : BroadcastReceiver() {
                     minute
                 }
                 CoroutineScope(Dispatchers.IO).launch {
+                    var snoozeScheduled = false
                     try {
                         val minutes = com.cyclealarm.app.core.RingPrefs.snoozeMinutes(context)
-                        AlarmScheduler.snoozeAt(
+                        snoozeScheduled = AlarmScheduler.snoozeAt(
                             context = context,
                             kind = kind,
                             alarmId = alarmId,
@@ -89,8 +90,12 @@ class AlarmReceiver : BroadcastReceiver() {
                     } catch (e: Exception) {
                         Log.e(TAG, "notification snooze failed", e)
                     } finally {
-                        // 无论稍后是否排成功都要停掉本次响铃，否则铃声不会停
-                        context.stopService(Intent(context, RingService::class.java))
+                        // 只有「稍后」真的排上才停铃；失败时保持响铃，避免用户误以为稍后成功（第九轮 M3）
+                        if (snoozeScheduled) {
+                            context.stopService(Intent(context, RingService::class.java))
+                        } else {
+                            Log.e(TAG, "notification snooze not scheduled; keep ringing")
+                        }
                         pendingResult.finish()
                     }
                 }
@@ -183,7 +188,16 @@ class AlarmReceiver : BroadcastReceiver() {
                                 db.alarmDao().getById(alarmId)?.enabled == true
                             }
                         }.getOrDefault(true)
-                        if (!stillActive) {
+                        // 日期闹钟过期后父行可能已被清理，但它的 snooze 仍然合法：
+                        // 只要 snooze 行还在就允许这次触发（第九轮 H4）
+                        val snoozeStillExists = if (snoozed && snoozeId > 0L) {
+                            runCatching {
+                                AppDatabase.get(context).snoozeDao().getById(snoozeId) != null
+                            }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        if (!stillActive && !snoozeStillExists) {
                             Log.w(TAG, "stale ${if (snoozed) "snooze " else ""}fire for missing/disabled alarm id=$alarmId, ignored")
                             // 顺手清掉残留的 snooze 记录与系统排期，避免每次重启都再响一次
                             runCatching {

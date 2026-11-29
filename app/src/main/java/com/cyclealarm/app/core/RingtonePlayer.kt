@@ -45,20 +45,25 @@ object RingtonePlayer {
     }
 
     private fun startWith(context: Context, uri: Uri, ramp: Boolean) {
-        val p = MediaPlayer().apply {
-            setAudioAttributes(
+        val p = MediaPlayer()
+        try {
+            p.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
-            runCatching { setDataSource(context, uri) }
-            isLooping = true
-            prepare()
+            runCatching { p.setDataSource(context, uri) }
+            p.isLooping = true
+            p.prepare()
             if (ramp) {
-                setVolume(RingOptionPolicy.RAMP_START, RingOptionPolicy.RAMP_START)
+                p.setVolume(RingOptionPolicy.RAMP_START, RingOptionPolicy.RAMP_START)
             }
-            start()
+            p.start()
+        } catch (e: Exception) {
+            // 局部 MediaPlayer 尚未交给全局 player，失败路径必须自己释放（第九轮 M8）
+            runCatching { p.release() }
+            throw e
         }
         player = p
         if (ramp) {

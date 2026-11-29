@@ -14,7 +14,14 @@ class RingSessionTracker {
         /** ring_events 行 id；0 表示预览/无事件。 */
         val ringEventId: Long = 0L,
         val snoozedStart: Boolean = false,
-        val snoozeId: Long = 0L
+        val snoozeId: Long = 0L,
+        // 稍后提醒时需要用这些参数重建排期（第九轮 H1）
+        val dayIndex: Int = 0,
+        val hour: Int = 0,
+        val minute: Int = 0,
+        val label: String = "",
+        val originalHour: Int? = null,
+        val originalMinute: Int? = null
     )
 
     private val sessions = mutableListOf<Session>()

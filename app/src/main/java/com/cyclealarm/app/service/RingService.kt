@@ -62,8 +62,7 @@ class RingService : Service() {
     private var ringEventId: Long = 0L
     private var snoozeId: Long = 0L
     private var snoozedStart: Boolean = false
-    /** 当前正在响的全部会话（0.6.14：抽成可单测的纯逻辑跟踪器）。 */
-    private val sessionTracker = com.cyclealarm.app.core.RingSessionTracker()
+
 
     // 浮窗兜底：系统拦掉 Activity 时保证用户仍有「停止/稍后」可点
     private var overlay: RingOverlayController? = null
@@ -109,6 +108,13 @@ class RingService : Service() {
         }
 
         val preview = intent.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false)
+        // 试听与真实响铃必须隔离：真实响铃进行中时忽略试听请求，
+        // 否则试听会覆盖界面/铃声/超时并在停止时把真实闹钟一起静音（第九轮 H2）
+        if (preview && _isRinging.value && !previewMode) {
+            Log.w(TAG, "preview ignored: a real alarm is ringing")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         ringEventId = intent.getLongExtra(AlarmScheduler.EXTRA_RING_EVENT_ID, 0L)
         snoozeId = intent.getLongExtra(AlarmScheduler.EXTRA_SNOOZE_ID, 0L)
         snoozedStart = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZED, false)
@@ -119,7 +125,13 @@ class RingService : Service() {
                     alarmId = alarmId,
                     ringEventId = ringEventId,
                     snoozedStart = snoozedStart,
-                    snoozeId = snoozeId
+                    snoozeId = snoozeId,
+                    dayIndex = dayIndex,
+                    hour = hour,
+                    minute = minute,
+                    label = label,
+                    originalHour = originalHour,
+                    originalMinute = originalMinute
                 )
             )
         }
@@ -587,6 +599,19 @@ class RingService : Service() {
 
         /** 响满上限未被处理的提醒 id。 */
         private const val UNHANDLED_NOTIFICATION_ID = 3_000_002
+
+        /** 响铃会话跟踪（多个闹钟同时响时逐条记账）。 */
+        private val sessionTracker = com.cyclealarm.app.core.RingSessionTracker()
+
+        /**
+         * 取走除当前会话外的其它会话（供响铃页/浮窗在「稍后」时一并处理）。
+         * 返回后这些会话不再属于活动集合，调用方负责为每条排 snooze。
+         */
+        fun drainOtherSessions(currentKind: String, currentAlarmId: Int): List<com.cyclealarm.app.core.RingSessionTracker.Session> {
+            val all = sessionTracker.drain()
+            _activeCount.value = 0
+            return all.filterNot { it.kind == currentKind && it.alarmId == currentAlarmId }
+        }
 
         private val _activeCount = MutableStateFlow(0)
 

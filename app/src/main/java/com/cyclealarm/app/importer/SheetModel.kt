@@ -13,7 +13,8 @@ data class Cell(
 /** 一个工作表；CSV 也视为只有一个 sheet。 */
 data class Sheet(val name: String, val rows: List<List<Cell>>) {
     val rowCount: Int get() = rows.size
-    val colCount: Int get() = rows.maxOfOrNull { it.size } ?: 0
+    // O(n) 只算一次：导入器逐行调用 rowText() 时不再对 2 万行反复做 maxOf（第九轮 M4）
+    val colCount: Int by lazy { rows.maxOfOrNull { it.size } ?: 0 }
 
     fun cellAt(row: Int, col: Int): Cell? = rows.getOrNull(row)?.getOrNull(col)
 
