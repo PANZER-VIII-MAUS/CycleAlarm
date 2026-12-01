@@ -38,10 +38,15 @@ object BackupValidator {
         val settings = backup.settings
         // 有闹钟/安排却没有设置行时，恢复会沿用「当前设备」的周期配置，
         // 与备份里的 dayIndex 不匹配，闹钟永远不触发（0.6.12 审查 §10）
-        val hasSchedulingData = backup.alarms.isNotEmpty() ||
+        // 恢复是「整库替换」：只要备份里有**任何**业务数据，就必须带 settings，
+        // 否则旧 settings 会与新数据混合（仅假期/仅类型/仅 snooze 的备份也一样）——第三轮 H2
+        val hasAnyData = backup.alarms.isNotEmpty() ||
             backup.dateAlarms.isNotEmpty() ||
-            backup.dayPlans.isNotEmpty()
-        if (hasSchedulingData && settings == null) return Issue.SETTINGS_REQUIRED
+            backup.dayPlans.isNotEmpty() ||
+            backup.activityTypes.isNotEmpty() ||
+            backup.holidays.isNotEmpty() ||
+            backup.snoozes.isNotEmpty()
+        if (hasAnyData && settings == null) return Issue.SETTINGS_REQUIRED
         val cycleLength = settings?.cycleLength ?: 7
         if (cycleLength !in 1..31) return Issue.CYCLE_LENGTH
         if (settings != null) {

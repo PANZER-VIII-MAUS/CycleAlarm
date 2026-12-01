@@ -78,12 +78,20 @@ class RingService : Service() {
             return START_NOT_STICKY
         }
         lastStartId = startId
+        // 试听隔离守卫必须在覆盖任何成员变量**之前**判断（第三轮复审 H1）：
+        // 旧实现先赋 previewMode 再判断 !previewMode，试听时该条件恒为 false，守卫永远不可达。
+        val previewRequested = intent.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false)
+        if (previewRequested && _isRinging.value) {
+            // 真实响铃进行中：忽略试听请求——不停止服务、不修改界面/铃声/超时状态
+            Log.w(TAG, "preview ignored: a real alarm is ringing")
+            return START_STICKY
+        }
         // 每次响铃都是新会话：上一轮「超时自动停止」的标记必须清零，
         // 否则新一次响铃停止时会被当成超时（不计「已处理」）——七轮复审 §2.3
         timedOut = false
         // 新的响铃开始前先撤掉上一轮可能残留的浮窗/轮询（六轮复审 §4.4：跨闹钟残留）
         releaseOverlay()
-        previewMode = intent.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false)
+        previewMode = previewRequested
         customRingtoneUri = intent.getStringExtra(AlarmScheduler.EXTRA_RINGTONE_URI)
         vibrateEnabled = intent.getBooleanExtra(AlarmScheduler.EXTRA_VIBRATE, true)
         rampEnabled = intent.getBooleanExtra(AlarmScheduler.EXTRA_RAMP_VOLUME, false)
@@ -107,14 +115,7 @@ class RingService : Service() {
             null
         }
 
-        val preview = intent.getBooleanExtra(AlarmScheduler.EXTRA_PREVIEW, false)
-        // 试听与真实响铃必须隔离：真实响铃进行中时忽略试听请求，
-        // 否则试听会覆盖界面/铃声/超时并在停止时把真实闹钟一起静音（第九轮 H2）
-        if (preview && _isRinging.value && !previewMode) {
-            Log.w(TAG, "preview ignored: a real alarm is ringing")
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
+        val preview = previewRequested
         ringEventId = intent.getLongExtra(AlarmScheduler.EXTRA_RING_EVENT_ID, 0L)
         snoozeId = intent.getLongExtra(AlarmScheduler.EXTRA_SNOOZE_ID, 0L)
         snoozedStart = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZED, false)
@@ -139,12 +140,6 @@ class RingService : Service() {
         val foregrounded = startAsForeground(
             kind, alarmId, dayIndex, hour, minute, label, originalHour, originalMinute
         )
-        if (foregrounded && !preview) {
-            // 真正前台化成功才算「响过」（四轮复审 N3）：起不来时 rungAt 保持 null，
-            // 漏响审计与「未被处理」提醒才能覆盖这种情况。
-            // 0.6.17（第九轮 H3）：把事件/snooze 作为参数传入，避免 IO 协程读到被下一条闹钟覆盖的成员
-            persistRingOutcome(kind, alarmId, ringEventId, snoozeId, snoozedStart)
-        }
         launchRingActivity(
             kind, alarmId, dayIndex, hour, minute, label, originalHour, originalMinute, preview
         )
@@ -153,8 +148,18 @@ class RingService : Service() {
         )
         acquireWakeLock()
         // v10：用闹钟自己的铃声与渐强设置（自定义为空则回退全局默认）
-        runCatching { RingtonePlayer.play(this, customRingtoneUri, rampEnabled) }
-            .onFailure { Log.e(TAG, "ringtone init failed", it) }
+        val ringtoneStarted = runCatching {
+            RingtonePlayer.play(this, customRingtoneUri, rampEnabled)
+        }.onFailure { Log.e(TAG, "ringtone init failed", it) }.isSuccess
+        if (ringtoneStarted && foregrounded && !preview) {
+            // 只有「前台化成功 **且** 铃声真的起来」才记为已响（第三轮 H9）：
+            // 所有铃声候选都失败时 rungAt 保持 null，漏响审计仍能覆盖这次事故。
+            // 参数为不可变快照，避免 IO 协程读到下一会话的成员（第九轮 H3）
+            persistRingOutcome(kind, alarmId, ringEventId, snoozeId, snoozedStart)
+        } else if (!ringtoneStarted) {
+            Log.e(TAG, "ringtone unavailable; rungAt left null for missed-alarm audit")
+            RingForegroundGuard.recordFailure(this, IllegalStateException("ringtone unavailable"))
+        }
         // 先无条件停掉上一条：否则「上一条振动开着、这一条关了」时旧振动会一直转（四轮复审 N5）
         runCatching { VibratorUtil.stop(this) }
         if (vibrateEnabled) {
@@ -228,7 +233,7 @@ class RingService : Service() {
                     onSnooze = {
                         releaseOverlay()
                         CoroutineScope(Dispatchers.IO).launch {
-                            val scheduled = runCatching {
+                            var scheduled = runCatching {
                                 AlarmScheduler.snoozeAt(
                                     context = this@RingService,
                                     kind = kind,
@@ -242,6 +247,26 @@ class RingService : Service() {
                                     originalMinute = originalMinute ?: minute
                                 )
                             }.onFailure { Log.e(TAG, "overlay snooze failed", it) }.getOrDefault(false)
+                            // 多条闹钟同时响：其它会话也要排上 snooze，不能只处理当前条（第三轮 H4）
+                            if (scheduled) {
+                                val othersOk = drainOtherSessionsCurrent().all { other ->
+                                    runCatching {
+                                        AlarmScheduler.snoozeAt(
+                                            context = this@RingService,
+                                            kind = other.kind,
+                                            alarmId = other.alarmId,
+                                            dayIndex = other.dayIndex,
+                                            hour = other.hour,
+                                            minute = other.minute,
+                                            label = other.label,
+                                            minutes = snoozeMinutes,
+                                            originalHour = other.originalHour ?: other.hour,
+                                            originalMinute = other.originalMinute ?: other.minute
+                                        )
+                                    }.getOrDefault(false)
+                                }
+                                if (!othersOk) scheduled = false
+                            }
                             // 排期失败时保持响铃，否则用户以为「稍后」成功（第九轮 M3）
                             if (scheduled) handler.post { stopRing() }
                         }
@@ -278,6 +303,10 @@ class RingService : Service() {
         handler.postDelayed(check, RingUiFallbackPolicy.OVERLAY_DELAY_MS)
     }
 
+    /** 取走除当前会话外的其它会话（浮窗稍后处理用）。 */
+    private fun drainOtherSessionsCurrent() =
+        drainOtherSessions(currentKind, currentAlarmId)
+
     private fun releaseOverlay() {
         overlayWatch?.let { handler.removeCallbacks(it) }
         overlayWatch = null
@@ -291,6 +320,10 @@ class RingService : Service() {
         timeout?.let { handler.removeCallbacks(it) }
         timeout = null
         releaseWakeLock()
+        // 停止后「下次响铃」变了：小组件刷新是 suspend，放 IO 协程（第三轮 M6）
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { com.cyclealarm.app.widget.WidgetUpdater.updateAll(this@RingService) }
+        }
         _isRinging.value = false
         // 「已处理」在 onDestroy 里写：真正的停止路径（响铃页按钮 / 通知栏停止）都会走到那里
         // 带 startId 停止：只结束本次启动，避免把新一次响铃也一并结束
@@ -377,7 +410,15 @@ class RingService : Service() {
                     val db = AppDatabase.get(this@RingService)
                     toAck.map { it.first to it.second }.distinct().forEach { (kind, alarmId) ->
                         if (alarmId > 0) {
-                            db.ringEventDao().markLatestAcked(kind, alarmId, System.currentTimeMillis())
+                            // markRung 与 ack 是两个协程：ack 可能先执行导致 0 行更新，
+                    // 这里短暂重试，保证「已响」先落库再确认（第三轮 M1）
+                    repeat(8) {
+                        val updated = db.ringEventDao().markLatestAcked(
+                            kind, alarmId, System.currentTimeMillis()
+                        )
+                        if (updated > 0) return@repeat
+                        kotlinx.coroutines.delay(50)
+                    }
                         }
                     }
                 }

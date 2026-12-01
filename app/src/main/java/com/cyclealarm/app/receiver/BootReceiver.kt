@@ -66,6 +66,15 @@ class BootReceiver : BroadcastReceiver() {
                     .onFailure {
                         Log.e(TAG, "scheduled resync failed for $action", it)
                     }
+                // 改时间/时区后审计窗口失真：把检查点锚到当下，
+                // 否则时钟前跳（哪怕不到 24 小时）会在下次审计里造出幻影漏响（第三轮 M4）
+                if (action == Intent.ACTION_TIME_CHANGED ||
+                    action == Intent.ACTION_TIMEZONE_CHANGED
+                ) {
+                    com.cyclealarm.app.core.ResyncCheckpoint.markChecked(
+                        context, System.currentTimeMillis()
+                    )
+                }
                 // 用户关掉「常驻保活」后重启不该再拉起常驻服务（四轮复审 N5）
                 if (GuardServicePolicy.isAvailable && GuardServicePolicy.isEnabled(context)) {
                     if (!com.cyclealarm.app.service.GuardServiceStarter.start(context)) {

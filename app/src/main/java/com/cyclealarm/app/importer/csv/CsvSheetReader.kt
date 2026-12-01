@@ -99,13 +99,18 @@ class CsvSheetReader : SheetReader {
         val hasBom = sample.size >= 3 &&
             sample[0] == 0xEF.toByte() && sample[1] == 0xBB.toByte() && sample[2] == 0xBF.toByte()
         if (hasBom) return StandardCharsets.UTF_8
-        val strictUtf8 = runCatching {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(java.nio.ByteBuffer.wrap(sample))
+        // 64KiB 采样可能把多字节汉字截断在边界：按 0~3 字节回退后再判定，
+        // 否则合法 UTF-8 文件会被误判成 GB18030（第三轮 M5）
+        for (trim in 0..3) {
+            if (sample.size - trim < 0) break
+            val strict = runCatching {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(sample.copyOfRange(0, sample.size - trim)))
+            }
+            if (strict.isSuccess) return StandardCharsets.UTF_8
         }
-        if (strictUtf8.isSuccess) return StandardCharsets.UTF_8
         return runCatching { Charset.forName("GB18030") }
             .getOrElse { throw SheetReadException(messageRes = com.cyclealarm.app.R.string.err_csv_encoding) }
     }

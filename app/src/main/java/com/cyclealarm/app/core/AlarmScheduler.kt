@@ -549,6 +549,8 @@ object AlarmScheduler {
                 .onFailure { Log.e(TAG, "delete failed snooze row id=${snooze.id}", it) }
             return false
         }
+        // 稍后改变了「下次响铃」：小组件立刻刷新（第三轮 M6）
+        runCatching { com.cyclealarm.app.widget.WidgetUpdater.updateAll(context) }
         return true
     }
 
@@ -603,24 +605,23 @@ object AlarmScheduler {
     fun clearSnoozeForAlarm(context: Context, kind: String, alarmId: Int) {
         if (!RingLaunchValidator.hasValidAlarmId(alarmId)) return
         val appContext = context.applicationContext
-        // 系统排期必须「同步」取消：放进协程里一旦进程被杀，残留 PendingIntent 还会响
-        // （0.6.12 审查 §5）
-        val cancelled = runCatching {
-            val am = appContext.getSystemService(AlarmManager::class.java) ?: return@runCatching false
-            cancelByRequestCode(appContext, am, snoozeRequestCode(kind, alarmId))
-            true
-        }.getOrDefault(false)
-        if (!cancelled) Log.e(TAG, "cancel snooze PI failed kind=$kind alarmId=$alarmId")
         cleanupScope.launch {
             runCatching {
-                // 与 snoozeAt 共用同一把锁，并只删除「进入清理时已存在」的行，
-                // 避免把并发新建的 snooze 删掉（第九轮 H9）
+                // 取消 PI 与删除行必须在同一把锁的临界区内：
+                // 否则「先取消旧 PI → snoozeAt 建新行+新 PI → 清理删新行」会留下不响的幽灵记录；
+                // 或者「删旧行 → snoozeAt 建新行」后旧 PI 已被取消但新 PI 又被覆盖。
+                // 锁内一致地表现为：要么停铃清理生效（行与 PI 都没了），要么 snooze 生效（两者都保留）
+                // （第三轮 H7）
                 ScheduleLock.withLock {
+                    val am = appContext.getSystemService(AlarmManager::class.java)
+                    if (am != null) {
+                        cancelByRequestCode(appContext, am, snoozeRequestCode(kind, alarmId))
+                    }
                     val dao = AppDatabase.get(appContext).snoozeDao()
                     dao.idsByAlarm(kind, alarmId.toLong()).forEach { dao.deleteById(it) }
                 }
             }.onFailure {
-                Log.e(TAG, "clear snooze db failed kind=$kind alarmId=$alarmId", it)
+                Log.e(TAG, "clear snooze failed kind=$kind alarmId=$alarmId", it)
             }
         }
     }

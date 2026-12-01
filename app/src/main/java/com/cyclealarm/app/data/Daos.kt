@@ -255,7 +255,7 @@ interface RingEventDao {
             "AND rungAt IS NOT NULL AND ackedAt IS NULL " +
             "ORDER BY expectedAt DESC LIMIT 1)"
     )
-    suspend fun markLatestAcked(kind: String, alarmId: Int, ackedAt: Long)
+    suspend fun markLatestAcked(kind: String, alarmId: Int, ackedAt: Long): Int
 
     /** 记录「用户处理了」（停止 / 稍后 / 关闭）。 */
     @Query(

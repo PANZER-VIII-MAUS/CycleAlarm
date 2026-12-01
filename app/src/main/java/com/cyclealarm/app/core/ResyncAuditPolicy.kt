@@ -54,8 +54,10 @@ object ResyncAuditPolicy {
         settings: AppSettingsEntity?,
         holidays: List<HolidayEntity>,
         firedAts: List<Long> = emptyList(),
-        /** 已响身份键（kind|alarmId|expectedAt）；为空时退回时间容差。 */
+        /** 已响身份键（kind|alarmId|expectedAt）。 */
         firedKeys: Set<String> = emptySet(),
+        /** 身份键开始生效的时间：早于它的候选视为旧数据，用时间容差兜底（第三轮 M3）。 */
+        identitySinceAt: Long = 0L,
         /** 生效触发点解析器；不传则按原始触发点算（纯逻辑测试用）。 */
         cycleNext: ((AlarmEntity, Long) -> Long?)? = null,
         /** 被「今天临时静音」的日期集合（由调用方从 SharedPreferences 读一次）。 */
@@ -116,7 +118,9 @@ object ResyncAuditPolicy {
         // - 有身份键时按 `kind|alarmId|expectedAt` 精确豁免（相邻闹钟互不掩盖，第九轮 M1）；
         // - 只有旧数据（无身份键）时才退回「2 分钟时间容差」，避免升级后误报历史漏响。
         val notFired = missed.filter { candidate ->
-            if (firedKeys.isNotEmpty()) {
+            val useIdentity = firedKeys.isNotEmpty() &&
+                (identitySinceAt <= 0L || candidate.expectedAt >= identitySinceAt)
+            if (useIdentity) {
                 ResyncCheckpoint.firedIdentityKey(
                     candidate.kind, candidate.alarmId, candidate.expectedAt
                 ) !in firedKeys

@@ -50,7 +50,9 @@ sealed interface ImportUiState {
         val dateCount: Int,
         val switchedToWeekly: Boolean,
         /** 因为循环方式没切「每周」而被跳过的周课表条目数。 */
-        val skippedWeeklyCount: Int = 0
+        val skippedWeeklyCount: Int = 0,
+        /** 导入后的排期是否有失败（第三轮 H10）。 */
+        val rescheduleFailed: Boolean = false
     ) : ImportUiState
     data class Error(val message: String) : ImportUiState
 }
@@ -290,8 +292,8 @@ class ImportViewModel(app: Application) : AndroidViewModel(app) {
                     result.cycleCount,
                     result.dateCount,
                     result.switchedToWeekly,
-                    // 之前这里漏传：完成页「被跳过的周课表条目」分支永远是死代码
-                    result.skippedWeeklyCount
+                    result.skippedWeeklyCount,
+                    result.rescheduleFailed
                 )
             } catch (e: Exception) {
                 _state.value = ImportUiState.Error(e.uiMessage(com.cyclealarm.app.core.AppLanguage.localizedContext(getApplication())))
@@ -338,7 +340,11 @@ class ImportViewModel(app: Application) : AndroidViewModel(app) {
         val result = withContext(Dispatchers.IO) { writer.undo() }
         _undoAvailable.value = false
         _state.value = when (result) {
-            AlarmImportWriter.UndoResult.Success -> lastPreview ?: ImportUiState.Idle
+            is AlarmImportWriter.UndoResult.Success ->
+                if (result.rescheduleFailed) ImportUiState.Error(
+                    com.cyclealarm.app.core.AppLanguage.localizedContext(getApplication())
+                        .getString(com.cyclealarm.app.R.string.undo_reschedule_failed)
+                ) else (lastPreview ?: ImportUiState.Idle)
             AlarmImportWriter.UndoResult.Corrupted ->
                 ImportUiState.Error(
                     com.cyclealarm.app.core.AppLanguage.localizedContext(getApplication()).getString(com.cyclealarm.app.R.string.err_undo_snapshot_corrupt)

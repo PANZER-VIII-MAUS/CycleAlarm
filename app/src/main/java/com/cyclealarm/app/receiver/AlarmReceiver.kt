@@ -87,6 +87,31 @@ class AlarmReceiver : BroadcastReceiver() {
                             originalHour = originalHour,
                             originalMinute = originalMinute
                         )
+                        // 多条闹钟同时响时，通知栏的「稍后」也要把其它会话安排上，
+                        // 否则它们会被 onDestroy 统一确认却没得到处理（第三轮 H4）
+                        if (snoozeScheduled) {
+                            val othersScheduled = RingService.drainOtherSessions(kind, alarmId)
+                                .all { other ->
+                                    runCatching {
+                                        AlarmScheduler.snoozeAt(
+                                            context = context,
+                                            kind = other.kind,
+                                            alarmId = other.alarmId,
+                                            dayIndex = other.dayIndex,
+                                            hour = other.hour,
+                                            minute = other.minute,
+                                            label = other.label,
+                                            minutes = minutes,
+                                            originalHour = other.originalHour ?: other.hour,
+                                            originalMinute = other.originalMinute ?: other.minute
+                                        )
+                                    }.getOrDefault(false)
+                                }
+                            if (!othersScheduled) {
+                                Log.e(TAG, "snooze other sessions failed; keep ringing")
+                                snoozeScheduled = false
+                            }
+                        }
                     } catch (e: Exception) {
                         Log.e(TAG, "notification snooze failed", e)
                     } finally {
@@ -258,6 +283,10 @@ class AlarmReceiver : BroadcastReceiver() {
                                             db.settingsDao().get(),
                                             db.holidayDao().getAll()
                                         )
+                                        // 响铃后「下次响铃」变了：小组件立即刷新（第三轮 M6）
+                                        runCatching {
+                                            com.cyclealarm.app.widget.WidgetUpdater.updateAll(context)
+                                        }
                                     }
                                 }
                             },

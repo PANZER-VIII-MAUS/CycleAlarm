@@ -579,4 +579,6 @@
     <string name="err_backup_missing_settings">Backup has no settings row, so the cycle length cannot be trusted; restore refused</string>
     <string name="ring_multi_sessions">%1$d more alarms ringing</string>
     <string name="err_restore_pre_backup_failed">Could not write the pre-restore backup (disk space or I/O); restore aborted</string>
+    <string name="import_reschedule_failed">Imported, but some alarms failed to schedule; reopen the app or re-save an alarm</string>
+    <string name="undo_reschedule_failed">Undone, but some alarms failed to schedule; reopen the app</string>
 </resources>

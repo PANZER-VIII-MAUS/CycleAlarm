@@ -213,7 +213,8 @@ class AlarmImportWriter(private val context: Context) {
 
     /** 撤销结果：区分「没有快照」与「快照损坏」，UI 才能给出不同提示。 */
     sealed interface UndoResult {
-        data object Success : UndoResult
+        /** 撤销后的重排是否全部成功（第三轮 H10）。 */
+        data class Success(val rescheduleFailed: Boolean = false) : UndoResult
         data object NoSnapshot : UndoResult
         data object Corrupted : UndoResult
     }
@@ -313,12 +314,18 @@ class AlarmImportWriter(private val context: Context) {
             // 0.6.14：撤销必须把导入前的 snooze 也恢复回来，否则「旧闹钟恢复了、稍后提醒丢了」
             if (snapshot.snoozesIncluded) {
                 db.snoozeDao().deleteAll()
-                snapshot.snoozes.forEach { db.snoozeDao().insert(it) }
+                val currentByKey = currentSnoozes.associateBy { it.kind to it.alarmId }
+                snapshot.snoozes
+                    .filterNot { snapshotSnooze ->
+                        val newest = currentByKey[snapshotSnooze.kind to snapshotSnooze.alarmId]
+                        newest != null && newest.triggerAt > snapshotSnooze.triggerAt
+                    }
+                    .forEach { db.snoozeDao().insert(it) }
                 // 导入后新建、且父闹钟在快照里仍然有效的 snooze 保留下来，
                 // 不再静默删除（第九轮 H7）
                 val snapshotKeys = snapshot.snoozes.map { it.kind to it.alarmId }.toSet()
                 currentSnoozes
-                    .filter { (it.kind to it.alarmId) !in snapshotKeys && it.triggerAt > now }
+                    .filter { it.triggerAt > now }
                     .filter { snooze ->
                         when (snooze.kind) {
                             AlarmScheduler.KIND_DATE -> snapshot.dateAlarms.any {
@@ -358,9 +365,12 @@ class AlarmImportWriter(private val context: Context) {
         return when (outcome) {
             is UndoOutcome.Success -> {
                 cancelSchedules(outcome.undo.alarmsToCancel, outcome.undo.dateAlarmsToCancel)
-                runCatching { AlarmResyncHelper.resyncAll(context, auditMissed = false) }
+                val resyncOutcome = runCatching { AlarmResyncHelper.resyncAll(context, auditMissed = false) }
                     .onFailure { Log.e(TAG, "resync after undo failed", it) }
-                UndoResult.Success
+                UndoResult.Success(
+                    rescheduleFailed = resyncOutcome.isFailure ||
+                        (resyncOutcome.getOrNull()?.allSucceeded == false)
+                )
             }
 
             is UndoOutcome.Corrupted -> UndoResult.Corrupted

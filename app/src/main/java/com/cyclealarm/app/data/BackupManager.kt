@@ -58,12 +58,23 @@ object BackupManager {
         return BackupCodec.encode(backup)
     }
 
-    suspend fun import(context: Context, payload: String): BackupSummary {
+    suspend fun import(context: Context, payload: String): BackupSummary =
+        com.cyclealarm.app.core.ScheduleLock.withLock {
+            // 恢复全过程持有排期锁（第三轮 H8）：读旧状态、事务、取消旧 PI、重排
+            // 必须作为一个原子阶段，否则并发 snooze/编辑会穿插。
+            importLocked(context, payload)
+        }
+
+    private suspend fun importLocked(context: Context, payload: String): BackupSummary {
         // 先解码：格式错误在这里就抛出，数据库保持原样
         val backup = BackupCodec.decode(payload)
+        // 空备份检查覆盖全部业务表：只有假期/类型/snooze 的备份同样是「有数据」，
+        // 不能当成空备份放行（第三轮 H2）
         if (
             backup.settings == null && backup.alarms.isEmpty() &&
-            backup.dateAlarms.isEmpty() && backup.dayPlans.isEmpty()
+            backup.dateAlarms.isEmpty() && backup.dayPlans.isEmpty() &&
+            backup.activityTypes.isEmpty() && backup.holidays.isEmpty() &&
+            backup.snoozes.isEmpty()
         ) {
             throw LocalizedFailure(R.string.err_backup_no_data)
         }
@@ -84,10 +95,15 @@ object BackupManager {
         val db = AppDatabase.get(context)
         // 恢复前先记下当前库里的闹钟与 snooze：事务提交后要取消它们已武装的 PendingIntent
         // （旧 snooze、旧主闹钟、旧提前提醒——0.6.11 复查 §3.1）
-        val previousSnoozes = runCatching { db.snoozeDao().getAll() }.getOrDefault(emptyList())
-        val previousAlarms = runCatching { db.alarmDao().getAll() }.getOrDefault(emptyList())
-        val previousDateAlarms = runCatching { db.dateAlarmDao().getAll() }.getOrDefault(emptyList())
+        // 旧状态在**事务内**读取：读取失败必须中止恢复，不能静默当成「没有旧排期」，
+        // 否则会留下取消不掉的幽灵 PendingIntent（第三轮 H8）
+        var previousSnoozes: List<SnoozeEntity> = emptyList()
+        var previousAlarms: List<AlarmEntity> = emptyList()
+        var previousDateAlarms: List<DateAlarmEntity> = emptyList()
         db.withTransaction {
+            previousSnoozes = db.snoozeDao().getAll()
+            previousAlarms = db.alarmDao().getAll()
+            previousDateAlarms = db.dateAlarmDao().getAll()
             db.alarmDao().deleteAll()
             db.dateAlarmDao().deleteAll()
             db.activityTypeDao().deleteAll()
@@ -123,15 +139,14 @@ object BackupManager {
         }
 
         // 用结构化结果判断是否真的有排期失败（以前只判断有没有异常抛出，逐条失败发现不了）
+        // 恢复 = 回到备份时刻：瞬时状态（跳过下一次 / 今天静音）必须在**重排之前**清掉，
+        // 否则本轮排期会按旧的静音/跳过状态算，且之后不会再重排（第三轮 H3）
+        com.cyclealarm.app.core.TemporaryMuteStore.clearAll(context)
         val resyncOutcome = runCatching { AlarmResyncHelper.resyncAll(context, auditMissed = false) }
             .onFailure { Log.e(TAG, "resync after restore failed", it) }
         val resyncFailed = resyncOutcome.isFailure ||
             (resyncOutcome.getOrNull()?.allSucceeded == false)
 
-        // 事务成功后才清瞬时状态：放在事务前会因为事务失败白白清掉用户的跳过/静音
-        com.cyclealarm.app.core.TemporaryMuteStore.clearAll(context)
-        // 恢复 = 回到备份时刻：把漏响审计检查点推到「现在」，避免下次审计把恢复窗口
-        // 内的旧事件报成「错过闹钟」
         runCatching {
             com.cyclealarm.app.core.ResyncCheckpoint.markChecked(context, System.currentTimeMillis())
         }

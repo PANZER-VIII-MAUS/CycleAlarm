@@ -463,6 +463,13 @@ private fun DoneContent(
             state.cycleCount + state.dateCount,
             state.cycleCount + state.dateCount
         ), style = MaterialTheme.typography.titleMedium)
+        if (state.rescheduleFailed) {
+            Text(
+                stringResource(R.string.import_reschedule_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         Text(
             pluralStringResource(
                 R.plurals.import_done_detail,

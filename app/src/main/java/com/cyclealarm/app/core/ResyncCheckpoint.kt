@@ -17,6 +17,7 @@ object ResyncCheckpoint {
     private const val KEY_LAST_MISSED_COUNT = "last_missed_count"
     private const val KEY_RECENT_FIRES = "recent_fire_ats"
     private const val KEY_FIRED_IDENTITIES = "fired_identities"
+    private const val KEY_IDENTITY_SINCE = "fired_identity_since"
 
     private const val KEY_SELF_WRITE_AT = "last_self_write_at"
     private const val KEY_DIAG_AT = "last_diagnostic_at"
@@ -25,6 +26,9 @@ object ResyncCheckpoint {
     /** 响铃时间戳的保留窗口与条数上限。 */
     private const val FIRE_HISTORY_WINDOW_MS = 24 * 60 * 60_000L
     private const val MAX_RECENT_FIRES = 24
+
+    /** 并发 FIRE 会同时读改写 SharedPreferences：这里串行化写入（第三轮 M2）。 */
+    private val checkpointWriteLock = Any()
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -52,10 +56,12 @@ object ResyncCheckpoint {
      * 这里改为保留最近 24 小时内的多个时间点。
      */
     fun markFired(context: Context, at: Long) {
-        runCatching {
-            val keep = recentFires(context, at)
-            val merged = (keep + at).distinct().sorted().takeLast(MAX_RECENT_FIRES)
-            prefs(context).edit { putString(KEY_RECENT_FIRES, merged.joinToString(",")) }
+        synchronized(checkpointWriteLock) {
+            runCatching {
+                val keep = recentFires(context, at)
+                val merged = (keep + at).distinct().sorted().takeLast(MAX_RECENT_FIRES)
+                prefs(context).edit { putString(KEY_RECENT_FIRES, merged.joinToString(",")) }
+            }
         }
     }
 
@@ -66,12 +72,18 @@ object ResyncCheckpoint {
      * 身份键让豁免精确到「具体哪条闹钟的哪次触发」（第九轮 M1）。
      */
     fun markFiredIdentity(context: Context, kind: String, alarmId: Int, expectedAt: Long) {
-        runCatching {
+        synchronized(checkpointWriteLock) {
+            runCatching {
+                if (prefs(context).getLong(KEY_IDENTITY_SINCE, 0L) <= 0L) {
+                // 第一次写身份键的时间点：此前的漏响候选只可能来自旧数据，用时间戳兜底
+                prefs(context).edit { putLong(KEY_IDENTITY_SINCE, System.currentTimeMillis()) }
+            }
             val keep = recentFiredIdentities(context, expectedAt)
-            val merged = (keep + firedIdentityKey(kind, alarmId, expectedAt))
-                .sorted()
-                .takeLast(MAX_RECENT_FIRES * 2)
-            prefs(context).edit { putString(KEY_FIRED_IDENTITIES, merged.joinToString("\n")) }
+                val merged = (keep + firedIdentityKey(kind, alarmId, expectedAt))
+                    .sorted()
+                    .takeLast(MAX_RECENT_FIRES * 2)
+                prefs(context).edit { putString(KEY_FIRED_IDENTITIES, merged.joinToString("\n")) }
+            }
         }
     }
 
@@ -88,6 +100,10 @@ object ResyncCheckpoint {
             }
             .toSet()
     }
+
+    /** 身份键开始生效的时间（0 = 从未写过身份键）。 */
+    fun identitySince(context: Context): Long =
+        runCatching { prefs(context).getLong(KEY_IDENTITY_SINCE, 0L) }.getOrDefault(0L)
 
     fun firedIdentityKey(kind: String, alarmId: Int, expectedAt: Long): String =
         "$kind|$alarmId|$expectedAt"

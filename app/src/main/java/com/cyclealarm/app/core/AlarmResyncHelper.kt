@@ -66,7 +66,16 @@ object AlarmResyncHelper {
             db.snoozeDao().getAll()
         }
 
-        val reschedule = AlarmScheduler.rescheduleAll(context, cycleAlarms, dateAlarms, settings, holidays)
+        // 仍有未到期 snooze 的过期日期闹钟不能交给普通排期：
+        // scheduleDateAlarm 会走 cancelDateAlarm，把刚恢复的 snooze 清掉（第三轮 H5）
+        val protectedDateIds = db.snoozeDao().getAll()
+            .filter { it.kind == AlarmScheduler.KIND_DATE && it.triggerAt > now }
+            .map { it.alarmId.toInt() }
+            .toSet()
+        val dateAlarmsForScheduling = dateAlarms.filterNot { it.id in protectedDateIds }
+        val reschedule = AlarmScheduler.rescheduleAll(
+            context, cycleAlarms, dateAlarmsForScheduling, settings, holidays
+        )
         val snoozeFailures = mutableListOf<String>()
 
         snoozes.forEach { snooze ->
@@ -107,23 +116,25 @@ object AlarmResyncHelper {
      * 自己重排后系统会再发一次该广播，此时「期望值 == 实际值」，对账什么都不做，
      * 因此不会形成循环。
      */
-    suspend fun auditNextAlarm(context: Context) {
+    suspend fun auditNextAlarm(context: Context) = ScheduleLock.withLock {
+        // 对账同样在排期锁内读库：它会把「期望排期」和系统实际值比较后重排，
+        // 锁外执行会用旧快照覆盖用户刚保存的新时间（第三轮 H6）
         val now = System.currentTimeMillis()
         // 刚由本 App 改过排期：这条广播就是自己触发的，短时间内不再对账
         val lastSelfWrite = ResyncCheckpoint.lastSelfWriteAt(context)
         if (lastSelfWrite > 0L && now - lastSelfWrite in 0..3_000L) {
             Log.d(TAG, "skip audit: self write ${now - lastSelfWrite}ms ago")
-            return
+        } else {
+            val db = AppDatabase.get(context)
+            reconcileNextAlarm(
+                context = context,
+                now = now,
+                cycleAlarms = db.alarmDao().getAll(),
+                dateAlarms = db.dateAlarmDao().getAll(),
+                settings = db.settingsDao().get(),
+                holidays = db.holidayDao().getAll()
+            )
         }
-        val db = AppDatabase.get(context)
-        reconcileNextAlarm(
-            context = context,
-            now = now,
-            cycleAlarms = db.alarmDao().getAll(),
-            dateAlarms = db.dateAlarmDao().getAll(),
-            settings = db.settingsDao().get(),
-            holidays = db.holidayDao().getAll()
-        )
     }
 
     private suspend fun auditMissed(
@@ -147,6 +158,7 @@ object AlarmResyncHelper {
             holidays = holidays,
             firedAts = ResyncCheckpoint.recentFires(context, now),
             firedKeys = ResyncCheckpoint.recentFiredIdentities(context, now),
+            identitySinceAt = ResyncCheckpoint.identitySince(context),
             cycleNext = EffectiveTriggerPolicy.cycleTriggerResolver(context, settings, holidays),
             mutedDays = TemporaryMuteStore.mutedDays(context),
             isSkipped = { kind, alarmId, triggerAt ->

@@ -56,6 +56,14 @@ object RingtonePlayer {
             runCatching { p.setDataSource(context, uri) }
             p.isLooping = true
             p.prepare()
+            // 异步错误（媒体服务崩溃/文件被删）也必须释放，否则会泄漏并继续占着音频焦点
+            p.setOnErrorListener { _, _, _ ->
+                rampTask?.let { handler.removeCallbacks(it) }
+                rampTask = null
+                runCatching { p.release() }
+                if (player === p) player = null
+                true
+            }
             if (ramp) {
                 p.setVolume(RingOptionPolicy.RAMP_START, RingOptionPolicy.RAMP_START)
             }
