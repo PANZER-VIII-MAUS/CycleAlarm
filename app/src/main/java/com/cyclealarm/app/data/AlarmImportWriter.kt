@@ -229,9 +229,13 @@ class AlarmImportWriter(private val context: Context) {
         val extraTypes: Int = 0,
         val extraPlans: Int = 0,
         /** 导入后新建、撤销会回滚掉的 snooze 数（第九轮 H7）。 */
-        val extraSnoozes: Int = 0
+        val extraSnoozes: Int = 0,
+        /** 同 id 但内容被改过的条目数：撤销会覆盖这些修改（第三轮 M7）。 */
+        val changedEntries: Int = 0
     ) {
-        val total: Int get() = extraAlarms + extraDateAlarms + extraTypes + extraPlans + extraSnoozes
+        val total: Int
+            get() = extraAlarms + extraDateAlarms + extraTypes + extraPlans +
+                extraSnoozes + changedEntries
         val hasExtras: Boolean get() = total > 0
     }
 
@@ -253,26 +257,35 @@ class AlarmImportWriter(private val context: Context) {
         if (stored.expiresAt <= now) return null
         val snapshot = runCatching { ImportSnapshotCodec.decode(stored.payload) }.getOrNull()
             ?: return null
-        val currentAlarms = db.alarmDao().getAll().map { it.id }.toSet()
-        val currentDate = db.dateAlarmDao().getAll().map { it.id }.toSet()
-        val currentTypes = db.activityTypeDao().getAll().map { it.id }.toSet()
-        val currentPlans = db.dayPlanDao().getAll().map { it.dayIndex }.toSet()
-
-        val snapshotAlarms = snapshot.alarms.map { it.id }.toSet()
-        val snapshotDate = snapshot.dateAlarms.map { it.id }.toSet()
-        val snapshotTypes = snapshot.activityTypes.map { it.id }.toSet()
-        val snapshotPlans = snapshot.dayPlans.map { it.dayIndex }.toSet()
+        val currentAlarms = db.alarmDao().getAll()
+        val currentDate = db.dateAlarmDao().getAll()
+        val currentTypes = db.activityTypeDao().getAll()
+        val currentPlans = db.dayPlanDao().getAll()
         val currentSnoozes = db.snoozeDao().getAll()
         val snapshotSnoozeKeys = snapshot.snoozes.map { it.kind to it.alarmId }.toSet()
+        // 计数（含「同 id 内容被改」）抽成纯策略，便于单测（第三轮 M7）
+        val counts = com.cyclealarm.app.core.UndoPreviewPolicy.compute(
+            currentAlarms = currentAlarms,
+            snapshotAlarms = snapshot.alarms,
+            currentDateAlarms = currentDate,
+            snapshotDateAlarms = snapshot.dateAlarms,
+            currentTypes = currentTypes,
+            snapshotTypes = snapshot.activityTypes,
+            currentPlans = currentPlans,
+            snapshotPlans = snapshot.dayPlans,
+            includeTypes = snapshot.activityTypesIncluded,
+            includePlans = snapshot.dayPlansIncluded
+        )
 
         return UndoPreview(
-            extraAlarms = (currentAlarms - snapshotAlarms).size,
-            extraDateAlarms = (currentDate - snapshotDate).size,
-            extraTypes = if (snapshot.activityTypesIncluded) (currentTypes - snapshotTypes).size else 0,
-            extraPlans = if (snapshot.dayPlansIncluded) (currentPlans - snapshotPlans).size else 0,
+            extraAlarms = counts.extraAlarms,
+            extraDateAlarms = counts.extraDateAlarms,
+            extraTypes = counts.extraTypes,
+            extraPlans = counts.extraPlans,
             extraSnoozes = if (snapshot.snoozesIncluded) {
                 currentSnoozes.count { (it.kind to it.alarmId) !in snapshotSnoozeKeys }
-            } else 0
+            } else 0,
+            changedEntries = counts.changedEntries
         )
     }
 
