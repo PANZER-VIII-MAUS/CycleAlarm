@@ -37,7 +37,7 @@
 
 ## 下载安装
 
-当前最新版本：**0.6.21**（versionCode 49，targetSdk 36）。
+当前最新版本：**0.6.22**（versionCode 50，targetSdk 36）。
 
 正式 APK 请从项目的 **GitHub Releases** 页面下载并侧载安装。覆盖安装新版本时，必须使用与原安装包相同的签名；签名不一致时，Android 会拒绝覆盖安装，只能卸载旧版，卸载会清除应用数据。
 
@@ -70,6 +70,21 @@
 ---
 
 ## 更新日志
+
+### 0.6.22（2026-12-03）
+
+第四轮复审 **R1 修复**（0.6.21 的 F1 修复引入的高危回归，发布后复审发现）：
+
+- **XXE 解析器改为跨平台 fail-closed**：`XmlSecureParser` 重写为双层防护——拒绝型 `EntityResolver`
+  + `LexicalHandler` 在 `startDTD` 拒绝一切 DOCTYPE（Android/JVM 通用的兜底守卫）；
+  Xerces 特性设置改为「能设则设」（仅容忍 `SAXNotRecognizedException` 跳过）。
+  0.6.21 的无容错 `setFeature` 会在真机上抛异常（Android 的 SAX 实现不识别 Xerces 特有特性 URI），
+  导致**所有 xlsx 导入报「解析失败」**——桌面 JVM 单测与 CI 无法暴露该差异
+- **新增真机 instrumented 测试** `XlsxImportDeviceTest`（2 例）：在设备上跑完整 xlsx 解析链路
+  （正常解析 + DOCTYPE 拒绝），堵住 JVM/设备差异盲区
+- 单测 368 → 370（XML 安全解析新增 2 例：外部 DTD 拒绝、内置实体不受影响）
+- 门禁：双 flavor 370 单测 0 失败、双 lint 0 error、AAB + APK 构建通过；
+  真机（ColorOS 16）instrumented 2/2 通过
 
 ### 0.6.21（2026-12-03）
 
