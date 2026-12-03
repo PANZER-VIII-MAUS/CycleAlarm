@@ -344,9 +344,19 @@ object AlarmScheduler {
         // 不能因为「当前 preAlertMinutes = 0」就跳过：用户正是从「有提醒」改成「关闭」时才需要取消
         val am = context.getSystemService(android.app.AlarmManager::class.java) ?: return
         val requestCode = schedulerId(kind, alarmId)
-        val pi = preAlertPendingIntent(
-            context, requestCode, kind, alarmId, 0, 0, "", minutes
+        val intent = android.content.Intent(
+            context, com.cyclealarm.app.receiver.AlarmReceiver::class.java
         )
+            .setAction(ACTION_PRE_ALERT)
+            .putExtra(EXTRA_ALARM_ID, alarmId)
+            .putExtra(EXTRA_ALARM_KIND, kind)
+        // FLAG_NO_CREATE：本来没有就直接返回，避免每次全量重排凭空创建空 PI（第四轮审查 F5）
+        val pi = android.app.PendingIntent.getBroadcast(
+            context,
+            requestCode + PRE_ALERT_REQUEST_OFFSET,
+            intent,
+            android.app.PendingIntent.FLAG_NO_CREATE or android.app.PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
         runCatching { am.cancel(pi) }
     }
 

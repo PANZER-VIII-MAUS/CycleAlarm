@@ -101,9 +101,15 @@ object ScheduleImporter {
     ): List<ImportedEntry> {
         val result = mutableListOf<ImportedEntry>()
         for (row in layout.dataStartRow until sheet.rowCount) {
-            val date = DateNormalizer.fromCell(sheet.cellAt(row, layout.dateColumn)) ?: continue
             val rowText = rowText(sheet, row)
+            if (rowText.isBlank()) continue
             val ref = sourceRef(sheet, row, layout.dateColumn)
+            val date = DateNormalizer.fromCell(sheet.cellAt(row, layout.dateColumn))
+            if (date == null) {
+                // 不能静默丢行：用户看到的「导入少了几行」要能自查（第四轮审查 F3）
+                warnings += ImportWarning("第 ${row + 1} 行日期无法识别，已跳过", ref)
+                continue
+            }
 
             if (isRest(rowText)) {
                 val hint = restKeywords.firstOrNull { rowText.contains(it) } ?: "休息"

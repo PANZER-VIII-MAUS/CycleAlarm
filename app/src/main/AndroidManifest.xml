@@ -73,7 +73,7 @@
             android:label="@string/import_title"
             android:launchMode="singleTask" />
 
-        <!-- 设置页 -->
+        <!-- 桌面小组件：下次响铃信息 -->
         <receiver
             android:name=".widget.NextAlarmWidgetProvider"
             android:exported="false">
@@ -89,6 +89,7 @@
             android:name=".ui.history.RingHistoryActivity"
             android:exported="false" />
 
+        <!-- 设置页 -->
         <activity
             android:name=".ui.settings.SettingsActivity"
             android:exported="false" />

@@ -130,4 +130,14 @@ class TimeNormalizerTest {
     fun `24 hours maps to midnight`() {
         assertEquals(LocalTime.of(0, 0), TimeNormalizer.parse("24:00"))
     }
+    @Test
+    fun `range uses its start time`() {
+        assertEquals(LocalTime.of(8, 20), TimeNormalizer.parse("8:20-9:55"))
+    }
+
+    @Test
+    fun `reversed range is rejected`() {
+        // 9:55-8:20 是畸形范围：不能静默取 9:55 生成与表格意图不符的闹钟（第四轮审查 F4）
+        assertNull(TimeNormalizer.parse("9:55-8:20"))
+    }
 }

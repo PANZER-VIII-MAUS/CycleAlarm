@@ -444,11 +444,7 @@ class XlsxSheetReader(
     }
 
     private fun parseXml(bytes: ByteArray, handler: DefaultHandler) {
-        val factory = SAXParserFactory.newInstance()
-        factory.isNamespaceAware = false
-        runCatching {
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-        }
-        factory.newSAXParser().parse(ByteArrayInputStream(bytes), handler)
+        // XXE 防护统一走 fail-closed 的安全解析器（第四轮审查 F1）
+        XmlSecureParser.parse(bytes, handler)
     }
 }

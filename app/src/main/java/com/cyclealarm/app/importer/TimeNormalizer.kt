@@ -24,9 +24,19 @@ object TimeNormalizer {
             return SectionTimeTable.default()[section]
         }
 
-        // 时间段只取开始："8:20-9:55" / "8:20~9:55"
-        val head = rangeSplitter.split(raw).firstOrNull { it.isNotBlank() }?.trim() ?: raw
+        // 时间段取开始："8:20-9:55" / "8:20~9:55"；倒序/畸形范围视为非法输入（第四轮审查 F4）
+        val parts = rangeSplitter.split(raw).filter { it.isNotBlank() }.map { it.trim() }
+        val head = parts.firstOrNull() ?: raw
+        if (parts.size >= 2) {
+            val start = parseSingle(parts[0])
+            val end = parseSingle(parts[1])
+            if (start != null && end != null && end < start) return null
+        }
+        return parseSingle(head)
+    }
 
+    /** 单个时间（不含范围）的解析：中文时段 / 冒号 / 点分 / Excel 序列。 */
+    private fun parseSingle(head: String): LocalTime? {
         // 中文时段："下午2:00" / "晚上8:00" / "上午8:20"
         periodPattern.find(head)?.let { m ->
             val period = m.groupValues[1]
